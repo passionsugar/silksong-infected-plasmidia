@@ -1,6 +1,7 @@
 """把迪娅的图集改成前作“被感染”的样子（只在本机跑，输出给 pack.py 压成 BC7）。
 
-用法: python -I paint.py <work> [preview] [debug]     preview = 只处理预览用的帧；debug = 画出地标
+用法: python -I paint.py <work> [preview] [debug] [out=<目录>] [only=<帧号,...>]
+preview = 只处理预览用的帧；debug = 画出地标；out = 结果写到别处（默认就是 work）；only = 只处理这几帧，不存图集
 色阶取自前作 infected_large_blob / Bursting Zombie；水疱用前作 large_blob / small_blob 原精灵。
 """
 import json
@@ -16,11 +17,14 @@ from scipy import ndimage as nd
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import grade  # noqa: E402
+import wings as WG  # noqa: E402
 
 Image.MAX_IMAGE_PIXELS = None
 W = sys.argv[1]
 PREVIEW = "preview" in sys.argv
 DEBUG = "debug" in sys.argv
+OUT = next((a[4:] for a in sys.argv if a.startswith("out=")), W)
+ONLY = next(({int(v) for v in a[5:].split(",")} for a in sys.argv if a.startswith("only=")), None)
 S = os.path.join(W, "src")
 cv2.setNumThreads(1)
 
@@ -77,7 +81,7 @@ def recolor(px, bubble=False, warm=False, shot=False):
     if bubble:
         # 护罩：不管原来偏灰还是偏蓝，整个当成一只大水疱；最暗的剪影留着
         w = np.maximum(w, sstep(0.08, 0.24, v))
-        tgt = ramp(np.clip(l * 0.93, 0, 1), np.full_like(l, 0.78))
+        tgt = ramp(np.clip(l * 0.93, 0, 1), None if bubble == "shield" else np.full_like(l, 0.78))        # 身体图集里的护罩更半透明，蓝要多压一点
     if shot:
         w = np.maximum(w, sstep(0.25, 0.5, v))
         tgt = np.stack([np.interp(l, SX, SC[:, k]) for k in range(3)], -1)
@@ -262,11 +266,15 @@ def upright(a):
     return np.ascontiguousarray(np.swapaxes(a[::-1, ::-1], 0, 1))
 
 
+# 翅膀的力度：一般 1；光晕重、扇得糊的帧淡一点；整个人是白光或一团黑影的帧（一闪而过）不画
+SKIP = {51, 52, 53, 54, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 88}
+FORCE = {i: .85 for i in (*range(0, 18), 34, 49, 50, 87, 91, *range(112, 117))} | {i: .62 for i in range(92, 97)}
+
+
 def main():
-    a = np.load(os.path.join(S, "body.npy"))
+    a = np.load(os.path.join(S, "body.npy"), mmap_mode="r")
     info = json.load(open(os.path.join(W, "prev", "BlueAngelCln.json"), encoding="utf-8"))
     hg, wd = a.shape[:2]
-    out = a.copy()
     boxes = {}
     for i, n, _, x0, y0, x1, y1, fl in info["sprites"]:
         b = (round(x0 * wd), round((1 - y1) * hg), round(x1 * wd), round((1 - y0) * hg))
@@ -275,42 +283,82 @@ def main():
     if PREVIEW:
         want = {18, 19, 0, 7, 10, 14, 17, 31, 36, 40, 46, 70, 84, 89, 95, 98, 99, 105}
         todo = [t for t in todo if t[1][0] in want]
+    if ONLY:
+        todo = [t for t in todo if t[1][0] in ONLY]
+    save = not (PREVIEW or ONLY)
+    out = np.array(a) if save else None
     res = {}
+
+    def cut(b, fl):
+        px = a[b[1]:b[3], b[0]:b[2]].astype(np.float32) / 255
+        return upright(px) if fl else px
+
+    # 先看一遍所有帧：翅膀少于三片的一侧，按同一段动画里三片齐全的帧来认是哪一片
+    def look(t):
+        b, (i, n, fl) = t
+        if i in SKIP or "projectile" in n or "bubble_shield" in n:
+            return i, n, []
+        px = cut(b, fl)
+        ws, _ = WG.find(px, FIX[i] if i in FIX else landmarks(px))
+        return i, n, [(w.side, abs(w.turn)) for w in ws]
+    seen = {}
+    with ThreadPoolExecutor(2) as ex:
+        for i, n, ws in ex.map(look, boxes.items() if not ONLY else todo):
+            for s in (0, 1):
+                q = sorted(v for k, v in ws if k == s)
+                if len(q) == 3:
+                    seen.setdefault((n[:-4], s), []).append(q)
+    typical = {k: np.mean(v, 0) for k, v in seen.items()}
 
     def one(t):
         b, (i, n, fl) = t
-        px = a[b[1]:b[3], b[0]:b[2]].astype(np.float32) / 255
-        if fl:
-            px = upright(px)
+        px = cut(b, fl)
         bub = "bubble_shield" in n
         warm = any(k in n for k in ("cast", "projectile", "tele", "antic", "dive", "drift"))
-        q, _ = recolor(px, bub, warm, "projectile" in n)
+        body = not bub and "projectile" not in n
+        ws, src = [], px
+        if body and i not in SKIP:
+            lm = FIX[i] if i in FIX else landmarks(px)
+            ty = {s: typical.get((n[:-4], s)) for s in (0, 1)}
+            ws, f = WG.find(px, lm)
+            if ws:
+                WG.rank(ws, ty)
+                src = WG.fray(px, ws)
+                ws, f = WG.find(src, lm)            # 边收过，重新量一遍
+                WG.rank(ws, ty)
+        q, _ = recolor(src, "shield" if bub else False, warm, "projectile" in n)
+        if ws:
+            WG.detail(src, q, ws, f, ramp, FORCE.get(i, 1.0))
         st = "-"
-        if not bub and "projectile" not in n:
-            st = f"ok eyes{eyes(px, q, i)}"        # 脓包由插件挂在身上（overlay.py），不画进图集
+        if body:
+            st = f"ok eyes{eyes(px, q, i)} wings" + "".join(f" {w.side}{w.rank}" for w in ws)        # 脓包由插件挂在身上（overlay.py），不画进图集
         res[i] = (n, st)
         back = upright(q) if fl else q
-        out[b[1]:b[3], b[0]:b[2]] = np.clip(back * 255 + 0.5, 0, 255).astype(np.uint8)
-        return i, q
+        if save:
+            out[b[1]:b[3], b[0]:b[2]] = np.clip(back * 255 + 0.5, 0, 255).astype(np.uint8)
+        return i, (np.clip(q, 0, 1) * 255 + .5).astype(np.uint8)
 
-    with ThreadPoolExecutor(8) as ex:
+    with ThreadPoolExecutor(2) as ex:
         done = sorted(ex.map(one, todo), key=lambda r: r[0])
-    print({i: r[1] for i, r in sorted(res.items()) if not r[1].startswith(("-", "ok"))})
+    print("\n".join(f"{i} {r[0]} {r[1]}" for i, r in sorted(res.items()) if r[1] != "-"))
+    if ONLY:
+        np.savez(os.path.join(OUT, "only.npz"), **{str(i): q for i, q in done})
+        return
     # 预览拼图
     cell, cols = (400, 6) if PREVIEW else (240, 10)
     show = done if PREVIEW else [d for d in done if "projectile" not in res[d[0]][0]]
     rows = math.ceil(len(show) / cols)
     sheet = Image.new("RGBA", (cols * cell, rows * cell), (48, 52, 64, 255))
     for k, (i, q) in enumerate(show):
-        im = Image.fromarray(np.clip(q * 255 + .5, 0, 255).astype(np.uint8))
+        im = Image.fromarray(q)
         im.thumbnail((cell - 4, cell - 4))
         sheet.alpha_composite(im, ((k % cols) * cell + 2, (k // cols) * cell + 2))
     sh = np.asarray(sheet.convert("RGB")).copy()
     for k, (i, _) in enumerate(show):
         cv2.putText(sh, str(i), ((k % cols) * cell + 4, (k // cols) * cell + 20), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 1, cv2.LINE_AA)
-    Image.fromarray(sh).save(os.path.join(W, "paint_prev.jpg"), quality=88)
-    if not PREVIEW:
-        np.save(os.path.join(W, "body_infected.npy"), out)
+    Image.fromarray(sh).save(os.path.join(OUT, "paint_prev.jpg"), quality=88)
+    if save:
+        np.save(os.path.join(OUT, "body_infected.npy"), out)
 
 
 if __name__ == "__main__":

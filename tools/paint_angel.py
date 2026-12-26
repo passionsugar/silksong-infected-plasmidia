@@ -1,7 +1,7 @@
-﻿"""抓取演出图集 bay_angel、俯冲泡泡图集 bay_angel_bubble_dive 上色。用法: python -I paint_angel.py <work>
+"""抓取演出图集 bay_angel、俯冲泡泡图集 bay_angel_bubble_dive 上色。用法: python -I paint_angel.py <work> [out=<目录>]
 
 每张小图的位置来自图集自己的数据（work/ref/angel_atlas.json），按名字分别处理：
-演出背景（巨大本体的一排眼睛、头顶的光斑、伤害镜头的光）压暗，前景的她和气泡按前作的桃橙画。
+演出背景（巨大本体的一排眼睛、头顶的光斑、伤害镜头的光）压暗，前景的她和气泡按前作的桃橙画，翅膀的脉络、鼓包和战斗里是同一套（wings.py）。
 """
 import json
 import os
@@ -13,9 +13,11 @@ from PIL import Image
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import grade  # noqa: E402
 import paint as P  # noqa: E402
+import wings as WG  # noqa: E402
 
 W = sys.argv[1]
 S = os.path.join(W, "src")
+OUT = P.OUT
 
 # 名字开头 -> 亮度倍数（屏幕叠加的光，压暗 = 变弱）
 DIM = {"BA_lense_grab_main_body_eyes_open_flare": .26, "BA_lense_grab_extras_0002_1": .40, "lense_hit_end_0002_1": .45, "lense_hit_end_0001_1": .5,
@@ -55,7 +57,6 @@ def light(px, k):
 
 
 def cast(px, name):
-    q, _ = P.recolor(px)
     blk = (px[..., 3] > .85) & (px[..., :3].max(-1) < .10)
     from scipy import ndimage as nd
     dt = nd.distance_transform_edt(nd.binary_closing(blk))
@@ -65,8 +66,18 @@ def cast(px, name):
     ys, xs = np.nonzero(dt > dt.max() * .55)
     cx, cy = xs.mean(), 206.0               # 五帧的胸口都在这个高度，腹部比胸口厚，不能按厚度找
     P.FIX[-1] = ((cx, cy), (cx, cy + 120), (cx, cy - 78))
+    src = px.astype(np.float32)
+    ws, f = WG.find(src, P.FIX[-1])
+    if ws:
+        WG.rank(ws)
+        src = WG.fray(src, ws)
+        ws, f = WG.find(src, P.FIX[-1])
+        WG.rank(ws)
+    q, _ = P.recolor(src)
+    if ws:
+        WG.detail(src, q, ws, f, P.ramp, .85)
     n = P.eyes(px, q, -1, True)
-    print(name, "chest", round(cx), round(cy), "eyes", n)      # 脓包由插件贴（overlay.py 的 CAST）
+    print(name, "chest", round(cx), round(cy), "eyes", n, "wings", " ".join(f"{g.side}{g.rank}" for g in ws))      # 脓包由插件贴（overlay.py 的 CAST）
     return q
 
 
@@ -120,14 +131,14 @@ def main():
         q = q[:, ::-1] if rot in (1, 3) else q
         out[box] = np.where(mine[..., None], q, out[box])
     out8 = np.clip(out * 255 + .5, 0, 255).astype(np.uint8)
-    np.save(os.path.join(W, "angel_infected.npy"), out8)
-    prev(out8, os.path.join(W, "angel_prev.jpg"), (1000, 2000))
+    np.save(os.path.join(OUT, "angel_infected.npy"), out8)
+    prev(out8, os.path.join(OUT, "angel_prev.jpg"), (1000, 2000))
 
     a = np.asarray(Image.open(os.path.join(S, "dive.webp")).convert("RGBA")).astype(np.float32) / 255
     out, _ = P.recolor(a, True)
     out8 = np.clip(out * 255 + .5, 0, 255).astype(np.uint8)
-    np.save(os.path.join(W, "dive_infected.npy"), out8)
-    prev(out8, os.path.join(W, "dive_prev.jpg"), (700, 700))
+    np.save(os.path.join(OUT, "dive_infected.npy"), out8)
+    prev(out8, os.path.join(OUT, "dive_prev.jpg"), (700, 700))
 
 
 main()

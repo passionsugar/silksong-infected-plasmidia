@@ -1,8 +1,11 @@
-"""脓包、寄生气球、脓液弹的小图集 fx.png 和数据 fx.txt（插件运行时读）。用法: python -I overlay.py <work>
+"""脓包、寄生气球、脓液弹、脓柱、地上脓液的小图集 fx.png 和数据 fx.txt（插件运行时读）。
+用法: python -I overlay.py <work> [art]
+art = 只重做图片，身体各帧的数据照抄现有的 fx.txt（不读 128 MB 的身体图集，几秒钟）。
 
 脓包不画进身体图集：图集里每一帧都裁得很紧，超出轮廓的部分会被切掉。这里只算出每一帧
 胸、腹、头在哪，插件把前作的脓包原图挂在身上跟着走，才能撑破轮廓，发作时也能鼓起来。
-素材都是前作原图：Abyss_19 的 large_blob / small_blob，Parasite Balloon，Orange Glob。
+素材都是前作原图：Abyss_19 的 large_blob / small_blob，Parasite Balloon，Orange Glob，空洞骑士的
+down_slam_blasts（夹着黑丝的脓柱）和 shot_effect（溅开的脓液，hk1_tk2d.py 导出到 work/thk），floor_goop_01~03。
 """
 import json
 import math
@@ -19,8 +22,13 @@ import grade  # noqa: E402
 import paint as P  # noqa: E402
 
 W = sys.argv[1]
-OUT = os.path.join(W, "..", "textures")
-SIZE = 1024
+OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "textures")      # 写进脚本自己所在的那份仓库
+WIDTH = 2048
+
+# 脓柱：从地面鼓起来的几帧、立着的几帧、散掉的一帧。最亮的爆发帧（6、7 号，大黄光）不要
+THK = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "work", "thk")
+RISE, STAND, FADE = (1, 2, 3, 4, 5), (8, 9, 10, 11, 12), (13,)
+PILLAR_K, SPLAT_K = .75, .42            # 存多大：屏幕上只有原来一半大，不用存满
 
 # 在待机帧（19 号，387x417）上摆好的位置：(层, 部位, x, y, 直径, 种类, 自转)。层 b = 身体后面，f = 前面
 IDLE = [
@@ -101,20 +109,28 @@ CAST_CHEST = {0: (276, 206), 1: (267, 206), 2: (265, 206), 3: (260, 206), 4: (25
 
 class Atlas:
     def __init__(self):
-        self.a = np.zeros((SIZE, SIZE, 4), np.float32)
+        self.pics = []
         self.x = self.y = 2
         self.row = 0
-        self.lines = []
 
     def add(self, name, px, ppu, pivot=(.5, .5)):
         h, w = px.shape[:2]
-        if self.x + w + 2 > SIZE:
+        if self.x + w + 2 > WIDTH:
             self.x, self.y, self.row = 2, self.y + self.row + 3, 0
-        assert self.y + h + 2 <= SIZE, "fx atlas is full"
-        self.a[self.y:self.y + h, self.x:self.x + w] = px
-        self.lines.append(f"rect {name} {self.x} {SIZE - self.y - h} {w} {h} {pivot[0]:.4f} {pivot[1]:.4f} {ppu:.3f}")
+        self.pics.append((name, px, self.x, self.y, pivot, ppu))
         self.x += w + 3
         self.row = max(self.row, h)
+
+    def bake(self):
+        """高度按用到的行数取整。返回 (整张图, rect 行)。"""
+        high = -(-(self.y + self.row + 2) // 64) * 64
+        a = np.zeros((high, WIDTH, 4), np.float32)
+        lines = []
+        for name, px, x, y, pivot, ppu in self.pics:
+            h, w = px.shape[:2]
+            a[y:y + h, x:x + w] = px
+            lines.append(f"rect {name} {x} {high - y - h} {w} {h} {pivot[0]:.4f} {pivot[1]:.4f} {ppu:.3f}")
+        return a, lines
 
 
 def bleed(px):
@@ -135,6 +151,42 @@ def tone(px):
     return bleed(np.clip(q, 0, 1).astype(np.float32))
 
 
+def shrink(px, k):
+    q = px.copy()
+    q[..., :3] *= q[..., 3:]
+    q = cv2.resize(q, None, fx=k, fy=k, interpolation=cv2.INTER_AREA)
+    q[..., :3] /= np.maximum(q[..., 3:], 1e-4)
+    return q.clip(0, 1)
+
+
+def load(path):
+    return np.asarray(Image.open(path).convert("RGBA")).astype(np.float32) / 255
+
+
+def goo(at):
+    """脓柱、溅花、地上的脓液。枢轴都在底边（脓柱按原来的枢轴，三种高度的帧能对上）。"""
+    meta = json.load(open(os.path.join(THK, "sprites.json")))
+    clips = []
+    for clip, fps, ids in (("goo_rise", 12, RISE), ("goo_stand", 12, STAND), ("goo_fade", 8, FADE)):
+        for i in ids:
+            m = meta[f"down_slam_blasts{i:04d}"]
+            q = shrink(load(os.path.join(THK, m["file"])), PILLAR_K)
+            rgb = q[..., :3]
+            lum = rgb.max(-1, keepdims=True)
+            # 柱子外面那圈半透明的橙雾是光，不是脓：压掉大半；黑丝和脓流（不透明的）不动
+            soft = np.clip((q[..., 3:] - .35) / .45, 0, 1) * .75 + .25
+            q[..., 3:] *= np.where(lum > .25, soft, 1)
+            at.add(f"{clip}{i}", tone(q), 64 * PILLAR_K, (-m["min"][0] / m["size"][0], -m["min"][1] / m["size"][1]))
+        clips.append(f"clip {clip} {fps} " + " ".join(f"{clip}{i}" for i in ids))
+    for i in range(4):          # 原图朝右溅，转成朝上
+        q = np.rot90(shrink(load(os.path.join(THK, f"shot_effect{i:04d}.png")), SPLAT_K)).copy()
+        at.add(f"splat{i}", tone(q), 64 * SPLAT_K, (.5, 0))
+    clips.append("clip splat 16 splat0 splat1 splat2 splat3")
+    for i in range(3):
+        at.add(f"goop{i}", tone(load(os.path.join(W, "src", "hk1", f"h40__sp_floor_goop_0{i + 1}.png"))), 64, (.5, 0))
+    return clips
+
+
 def main():
     os.makedirs(OUT, exist_ok=True)
     at = Atlas()
@@ -150,9 +202,19 @@ def main():
         for i, (x0, y0, x1, y1) in enumerate(bs):
             at.add(f"{n}{i}", tone(g[y0 // 2:(y1 + 1) // 2, x0 // 2:(x1 + 1) // 2]), 64, (.5, 0 if n == "glob_land" else .5))
         glob_lines.append(f"clip {n} 12 " + " ".join(f"{n}{i}" for i in range(len(bs))))
-    lines = at.lines
+    glob_lines += goo(at)
+    pic, lines = at.bake()
     lines += [f"clip balloon_{n} {fps:g} " + " ".join(f"balloon{i}" for i in fr) for n, fr, fps, _, _ in clips] + glob_lines
 
+    def save():
+        Image.fromarray((pic * 255 + .5).clip(0, 255).astype(np.uint8)).save(os.path.join(OUT, "fx.png"), optimize=True)
+        open(os.path.join(OUT, "fx.txt"), "w", encoding="ascii", newline="\n").write("\n".join(lines) + "\n")
+        print("fx.png", pic.shape[1], "x", pic.shape[0], os.path.getsize(os.path.join(OUT, "fx.png")), "bytes,", len(at.pics), "pictures")
+
+    if "art" in sys.argv:
+        lines += [q for q in open(os.path.join(OUT, "fx.txt"), encoding="ascii").read().splitlines() if q.split(" ")[0] in ("still", "stillblob", "blob", "frame")]
+        save()
+        return
     sp = json.load(open(os.path.join(W, "ref", "angel_sprites.json")))
     for k, (x, y) in CAST_CHEST.items():
         q = sp[f"BA_lense_grab_cast000{k}"]
@@ -173,9 +235,8 @@ def main():
         ax = axes(lm)
         v = [w, h] + [c for p in "tah" for c in (*ax[p][0], math.atan2(ax[p][1][1], ax[p][1][0]))]
         lines.append(f"frame {i} " + " ".join(f"{q:.3f}" for q in v))
-    Image.fromarray((at.a * 255 + .5).clip(0, 255).astype(np.uint8)).save(os.path.join(OUT, "fx.png"), optimize=True)
-    open(os.path.join(OUT, "fx.txt"), "w", encoding="ascii", newline="\n").write("\n".join(lines) + "\n")
-    print("fx.png", os.path.getsize(os.path.join(OUT, "fx.png")), "frames with pustules", len(fr), "atlas used to row", at.y + at.row)
+    save()
+    print("frames with pustules", len(fr))
 
     # 预览：重画过的身体 + 脓包，全部帧拼一张
     body = np.load(os.path.join(W, "body_infected.npy"))

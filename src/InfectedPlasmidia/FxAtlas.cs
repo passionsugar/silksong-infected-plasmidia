@@ -59,6 +59,7 @@ internal static class FxAtlas
     internal static bool Ready { get; private set; }
     internal static Sprite Sprite(string n) => sprites[n];
     internal static Clip Get(string n) => clips[n];
+    internal static bool Has(string n) => sprites.ContainsKey(n) || clips.ContainsKey(n);
     internal static Material Mat => material != null ? material : material = new Material(Shader.Find("Sprites/Default")) { hideFlags = HideFlags.HideAndDontSave, name = "Infection Fx" };
 
     private static float F(string s) => float.Parse(s, CultureInfo.InvariantCulture);

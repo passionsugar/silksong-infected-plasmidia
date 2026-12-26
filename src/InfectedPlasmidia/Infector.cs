@@ -7,11 +7,14 @@ using UnityEngine.SceneManagement;
 
 namespace InfectedPlasmidia;
 
-/// <summary>把 Boss 场景里属于迪娅的东西（本体、投射物、光、粒子、尸体）从蓝改成感染的橙。环境和水不动。</summary>
+/// <summary>
+/// 把 Boss 场景里属于迪娅的东西（本体、投射物、光、粒子、尸体）从蓝改成感染的橙。环境和水不动，房间的大片光留冷色、压暗。
+/// 她死后爆开的那一下、掉下来的东西、最后那个球也全是感染的橙，只是压暗，不爆成一团黄。
+/// </summary>
 internal static class Infector
 {
-    /// <summary>Boss Scene 下面属于环境的子物体：水面、浮台、落石、光斑。</summary>
-    private static readonly string[] environment = { "Surface Water Region Control", "Drop Plat Control", "Drop Plat Rise Floor", "Pickup Return", "barnacle_dapple_beam_set" };
+    /// <summary>Boss Scene 下面属于环境的子物体：水面、浮台、落石、光斑、房间。</summary>
+    private static readonly string[] environment = { "Surface Water Region Control", "Drop Plat Control", "Drop Plat Rise Floor", "Pickup Return", "barnacle_dapple_beam_set", "Room States" };
 
     /// <summary>从对象池生成、只属于这一战的预制体。</summary>
     private static readonly HashSet<string> spawnNames = new()
@@ -21,7 +24,7 @@ internal static class Infector
         "Boss Death Antic Unthreaded", "Boss Death Explosion Unthreaded",
     };
 
-    /// <summary>白色的特效，压成暖色：发光的，还有她出水、浮台升降时喷起的水柱（白的一变暗就被调色翻成蓝）。石头、灰尘不在里面。</summary>
+    /// <summary>白色的特效，压成暖色：发光的，还有她出水时喷起的水柱（白的一变暗就被调色翻成蓝）。石头、灰尘不在里面。</summary>
     private static readonly HashSet<string> whites = new()
     {
         "flower_ring_burst", "roar_blast_particle", "treasure_tracker_ping_ring", "soul_orb", "attack_flash_death_particle_soft", "Roar_wave_white",
@@ -38,9 +41,62 @@ internal static class Infector
     private static readonly Dictionary<int, bool> spawnCache = new();
     private static readonly HashSet<SpriteFlash> flashes = new();
     private static int counted;
-    /// <summary>抓取演出里的雾光、光斑：换成橙以后再压暗。值是倍数。</summary>
-    private static readonly Dictionary<int, float> dims = new();
+    /// <summary>要压暗的光，各自怎么压。dimmed 记着上次写进去的颜色。</summary>
+    private static readonly Dictionary<int, Shade> shades = new();
     private static readonly Dictionary<int, Color> dimmed = new();
+    /// <summary>要淡一点的粒子：透明度的倍数。deep = 白的压成更深的橙。</summary>
+    private static readonly Dictionary<int, float> fades = new();
+    private static readonly HashSet<int> deep = new();
+
+    private readonly struct Shade
+    {
+        private readonly char kind;
+        private readonly float a, b, c;
+
+        private Shade(char kind, float a, float b, float c)
+        {
+            this.kind = kind;
+            this.a = a;
+            this.b = b;
+            this.c = c;
+        }
+
+        internal static Shade Cold(float warmth, float k) => new('c', warmth, k, 0f);
+        internal static Shade Warm(float k) => new('w', k, 0f, 0f);
+        internal static Shade Haze(float k) => new('h', k, 0f, 0f);
+        /// <summary>白图：不管原来什么颜色，就用这一个，只留透明度。</summary>
+        internal static Shade Flat(Color c) => new('f', c.r, c.g, c.b);
+        /// <summary>图自己带颜色的（换成橙以后）：直接乘。</summary>
+        internal bool Painted => kind == 'x';
+        internal static Shade Times(float r, float g, float b) => new('x', r, g, b);
+
+        internal Color Of(Color o)
+        {
+            switch (kind)
+            {
+                case 'c':
+                    return Palette.Cool(o, a, b);
+                case 'h':
+                    return Palette.Haze(o, a);
+                case 'f':
+                    return new Color(a, b, c, o.a);
+                case 'x':
+                    return new Color(o.r * a, o.g * b, o.b * c, o.a);
+                default:
+                    Color d = Palette.Warm(o);
+                    return new Color(d.r * a, d.g * a, d.b * a, o.a);
+            }
+        }
+    }
+
+    /// <summary>裹着护罩时整张身体帧（图里自带那个大橙球）压到这么暗，破开的帧不压。</summary>
+    private static readonly Color shieldTone = new(0.68f, 0.73f, 0.99f);
+    private static readonly HashSet<int> shieldFrames = new();
+    private static tk2dBaseSprite? skin;
+
+    private static GameObject? corpse, blast;
+    private static PlayMakerFSM? corpseFsm;
+    private static bool blown, leaking;
 
     internal static void Skip(Component c) => done.Add(c.GetInstanceID());
 
@@ -48,6 +104,27 @@ internal static class Infector
     internal static GameObject? Boss { get; private set; }
 
     internal static bool Owns(SpriteFlash f) => Active && flashes.Contains(f);
+
+    /// <summary>
+    /// 尸体已经爆开。尸体自己的状态机 Death：Stagger 0.2 秒 -> Steam 3.5 秒 -> Blow（爆开、放出光球）。
+    /// Blow 里先从对象池取爆炸特效、后打开 Explode Effects，所以状态名和子物体两个都看。
+    /// </summary>
+    internal static bool Blown
+    {
+        get
+        {
+            if (!blown && Active && corpse != null && corpse.activeInHierarchy
+                && (blast != null && blast.activeSelf || corpseFsm != null && corpseFsm.ActiveStateName is "Blow" or "Achievement" or "Open Gates"))
+            {
+                blown = true;
+                Plugin.Log.LogInfo("her corpse burst");
+            }
+            return blown;
+        }
+    }
+
+    /// <summary>死了、还没爆开（或者已经爆开）。</summary>
+    internal static bool Dying => Active && (corpse != null && corpse.activeInHierarchy || blown || Boss != null && Boss.GetComponent<HealthManager>() is { isDead: true });
 
     internal static void Enter(Scene scene, bool first)
     {
@@ -68,16 +145,18 @@ internal static class Infector
         {
             Textures(root);
             ReadProfile(Boss);
+            ReadShield(Boss);
         }
+        FindCorpse(Boss.transform);
         foreach (Transform t in root.transform)
         {
             if (!environment.Any(e => t.name.StartsWith(e, StringComparison.Ordinal)))
             {
                 Infect(t.gameObject, false);
             }
-            else if (t.name.StartsWith("Drop Plat", StringComparison.Ordinal))
+            else if (t.name.StartsWith("Drop Plat", StringComparison.Ordinal) || t.name == "Room States")
             {
-                Dust(t.gameObject);
+                Chill(t.gameObject);
             }
         }
         // 咆哮的外圈挂在相机上，是所有 Boss 共用的：按对象池的规矩办，离场放回去
@@ -100,6 +179,8 @@ internal static class Infector
         if (first)
         {
             Calm(root.transform.Find("Grab Cutscene Control"));
+            Plugin.Log.LogInfo($"lights held down: {shades.Count} sprites, {fades.Count} particle systems, {shieldFrames.Count} shield frames");
+            GooWatch.Begin(root, Boss);
         }
         Pustules.Attach(Boss);
         // 尸体是开场就做好、藏在她身上的（EnemyDeathEffects.PreInstantiate），不走 Spawned
@@ -117,6 +198,168 @@ internal static class Infector
         if (first || counted != before)
         {
             Plugin.Log.LogInfo($"infected: {counted - before} components changed, {sprites.Count} sprites and {particles.Count} particle systems watched");
+        }
+    }
+
+    /// <summary>尸体是开场就做好、藏在她身上的，直接挂在她下面。</summary>
+    private static void FindCorpse(Transform boss)
+    {
+        if (corpse != null)
+        {
+            return;
+        }
+        foreach (Transform t in boss)
+        {
+            if (t.name.StartsWith("Corpse", StringComparison.Ordinal))
+            {
+                TakeCorpse(t.gameObject);
+                return;
+            }
+        }
+    }
+
+    private static void TakeCorpse(GameObject g)
+    {
+        corpse = g;
+        blast = g.transform.Find("Explode Effects") is { } e && e != null ? e.gameObject : null;
+        corpseFsm = g.GetComponents<PlayMakerFSM>().FirstOrDefault(f => f.FsmName == "Death");
+        if (blast == null || corpseFsm == null)
+        {
+            Plugin.Log.LogWarning($"her corpse changed ({g.name}): burst effects {(blast != null ? "found" : "missing")}, state machine {(corpseFsm != null ? "found" : "missing")}");
+        }
+    }
+
+    private static bool Within(Transform t, string name)
+    {
+        for (Transform p = t; p != null; p = p.parent)
+        {
+            if (p.name.StartsWith(name, StringComparison.Ordinal))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// 哪些光要压、压多少。名字都是从场景包里查出来的：脚下那片“岩浆”是 Angel Room Fade-in 的水面条和水雾，
+    /// 背后的高光柱是 mage_glowies，俯冲的红球是 Dive Effect，三个“小太阳”是 Angel_Rapid_Shot 的 haze2。
+    /// </summary>
+    private static Shade? Light(SpriteRenderer sr)
+    {
+        // 抓取演出由 Calm 单独压
+        return Held(sr) is { } s && !Within(sr.transform, "Grab Cutscene Control") ? s : null;
+    }
+
+    private static Shade? Held(SpriteRenderer sr)
+    {
+        string n = sr.name;
+        Transform t = sr.transform;
+        if (n.StartsWith("mage_glowies", StringComparison.Ordinal))
+        {
+            return Shade.Cold(0.18f, 0.70f);
+        }
+        if (n.StartsWith("acid_top_version", StringComparison.Ordinal) || n.StartsWith("water_fog", StringComparison.Ordinal))
+        {
+            return Shade.Cold(0.14f, 0.70f);
+        }
+        if (n.StartsWith("Lift Glow", StringComparison.Ordinal))
+        {
+            return Shade.Cold(0.10f, 0.50f);
+        }
+        if (n is "bg glow" or "deep glow" or "surface_glow" or "surface_over_glow")
+        {
+            return Shade.Cold(0.20f, 0.80f);
+        }
+        if (n.StartsWith("haze2", StringComparison.Ordinal))
+        {
+            return Within(t, "Angel Room Fade-in") ? Shade.Cold(0.12f, 0.80f)
+                : Within(t, "Angel_Main_Body") ? Shade.Cold(0.15f, 0.70f)
+                : Within(t, "Dive Effect") ? Shade.Haze(0.22f)
+                : Within(t, "blue_angel_ascending_light") || Within(t, "blue_angel_descending_light") ? Shade.Haze(0.45f)
+                : Within(t, "Angel_Rapid_Shot") ? Shade.Haze(0.40f)
+                : Within(t, "Intro Burst") ? Shade.Haze(0.50f)
+                : Within(t, "Blue_Health_Blast") ? Shade.Haze(0.45f)
+                : UnderCorpseOf(t) ? Shade.Haze(0.30f)
+                : null;
+        }
+        // 她爆开：原版是一大片白和青
+        if (n is "blast" or "White Wave" or "White Flash R" or "ring" && (leaking || UnderCorpseOf(t)))
+        {
+            return Shade.Flat(Palette.Ember);
+        }
+        if (n.StartsWith("Chunk", StringComparison.Ordinal) && UnderCorpseOf(t))
+        {
+            return Shade.Times(Dropped.r, Dropped.g, Dropped.b);
+        }
+        if (n == "blast bg")
+        {
+            return Shade.Flat(Palette.Cinder);
+        }
+        if (n == "Dive Effect")
+        {
+            return Shade.Times(0.62f, 0.66f, 0.84f);
+        }
+        if (n == "Antic" && Within(t, "Angel_Rapid_Shot"))
+        {
+            return Shade.Times(0.80f, 0.77f, 0.68f);
+        }
+        return n.StartsWith("Angel_eye_beam", StringComparison.Ordinal) ? Shade.Times(0.75f, 0.70f, 0.60f) : null;
+    }
+
+    /// <summary>
+    /// 粒子淡多少。护罩出现、被打的圈和碎光压一半，破开的那一下（burst）不压；俯冲的光叠了好几层，只留三成。
+    /// 追踪弹破掉时那圈花瓣是叠加发光的，原样留着就是一团刺眼的黄，连脓滴都被它照黄。
+    /// </summary>
+    private static float Faint(Transform t)
+    {
+        if (leaking || UnderCorpseOf(t))
+        {
+            return Within(t, "Bubble") ? t.name.StartsWith("flower_ring", StringComparison.Ordinal) ? 0.15f : 0.50f
+                : Within(t, "Boss Death Explosion") || Within(t, "Explode Effects") ? 0.35f : 0.60f;
+        }
+        return Within(t, "bubble shield effects") ? Within(t, "burst") ? 1f : 0.50f : Within(t, "Dive Effect") ? 0.30f
+            : Within(t, "Pop Effects") && Within(t, "BlueAngel Heatseeker") ? 0.32f : 1f;
+    }
+
+    /// <summary>她掉下来的脓块：换色以后偏黄，再压成橙。</summary>
+    private static readonly Color Dropped = new(0.86f, 0.74f, 0.80f);
+
+    /// <summary>叠加发光、透明度又归淡入淡出组管的粒子：透明度压了会被它写回来，改压颜色（叠加的效果一样）。</summary>
+    private static readonly HashSet<int> rigid = new();
+
+    private static bool UnderCorpseOf(Transform t) => corpse != null && t.IsChildOf(corpse.transform);
+
+    /// <summary>护罩没有单独的物体，是她身体图集里的帧（BA_bubble_shield0000~0014）。</summary>
+    private static void ReadShield(GameObject boss)
+    {
+        skin = boss.GetComponent<tk2dBaseSprite>();
+        shieldFrames.Clear();
+        tk2dSpriteDefinition[]? defs = skin != null && skin.Collection != null ? skin.Collection.spriteDefinitions : null;
+        for (int i = 0; defs != null && i < defs.Length; i++)
+        {
+            if (defs[i].name.Contains("bubble_shield"))
+            {
+                shieldFrames.Add(i);
+            }
+        }
+    }
+
+    /// <summary>正裹着护罩（身体画的是护罩那几帧）。</summary>
+    internal static bool Shielded => skin != null && shieldFrames.Contains(skin.spriteId);
+
+    private static void HoldShield()
+    {
+        if (skin == null || shieldFrames.Count == 0)
+        {
+            return;
+        }
+        Color c = skin.color;
+        bool ours = Mathf.Abs(c.r - shieldTone.r) + Mathf.Abs(c.g - shieldTone.g) + Mathf.Abs(c.b - shieldTone.b) < 0.01f;
+        bool up = Shielded;
+        if (up != ours)
+        {
+            skin.color = up ? new Color(shieldTone.r, shieldTone.g, shieldTone.b, c.a) : new Color(1f, 1f, 1f, c.a);
         }
     }
 
@@ -160,8 +403,17 @@ internal static class Infector
         particles.Clear();
         flashes.Clear();
         spawnCache.Clear();
-        dims.Clear();
+        shades.Clear();
         dimmed.Clear();
+        fades.Clear();
+        deep.Clear();
+        rigid.Clear();
+        shieldFrames.Clear();
+        skin = null;
+        corpse = blast = null;
+        corpseFsm = null;
+        blown = leaking = false;
+        Goo.Clear();
         Mechanics.Reset();
         Recolored.Clear();
         Active = false;
@@ -177,7 +429,7 @@ internal static class Infector
             Plugin.Log.LogWarning("no grab cutscene to tone down");
             return;
         }
-        int blooms = 0;
+        int blooms = 0, lights = 0;
         foreach (SceneAppearanceRegion r in cut.GetComponentsInChildren<SceneAppearanceRegion>(true))
         {
             blooms += Set(r, "bloomIntensity", 0.35f) & Set(r, "bloomThreshold", 0.62f) ? 1 : 0;
@@ -191,19 +443,22 @@ internal static class Infector
             string s = sr.sprite.name;
             if (s.StartsWith("white_fader", StringComparison.Ordinal))
             {
-                dims[sr.GetInstanceID()] = 0.42f;
+                shades[sr.GetInstanceID()] = Shade.Warm(0.42f);
+                lights++;
             }
             else if (s.StartsWith("deep_pearl_protect_gleam", StringComparison.Ordinal))
             {
-                dims[sr.GetInstanceID()] = 0.32f;
+                shades[sr.GetInstanceID()] = Shade.Warm(0.32f);
+                lights++;
             }
             else if (s == "BA_lense_grab_main_body_roots")
             {
-                dims[sr.GetInstanceID()] = 0.30f;           // 巨大本体根须上的蓝色荧光点
+                shades[sr.GetInstanceID()] = Shade.Warm(0.30f);           // 巨大本体根须上的蓝色荧光点
+                lights++;
             }
             Pustules.Attach(sr.gameObject);
         }
-        Plugin.Log.LogInfo($"grab cutscene toned down: {blooms} bloom regions, {dims.Count} lights");
+        Plugin.Log.LogInfo($"grab cutscene toned down: {blooms} bloom regions, {lights} lights");
     }
 
     private static bool Set(object o, string field, float v)
@@ -304,7 +559,30 @@ internal static class Infector
         }
         if (ours)
         {
-            Infect(instance, true);
+            if (corpse == null && prefab.name.StartsWith("Corpse", StringComparison.Ordinal))
+            {
+                TakeCorpse(instance);
+            }
+            leaking = Dying;
+            try
+            {
+                Infect(instance, true);
+            }
+            finally
+            {
+                leaking = false;
+            }
+            if (prefab.name.StartsWith("BlueAngel Heatseeker", StringComparison.Ordinal))
+            {
+                if (SeekerGoo.Arm(instance) is { } goo)
+                {
+                    undo.Add(() => UnityEngine.Object.Destroy(goo));
+                }
+                if (SeekerTone.Arm(instance) is { } tone)
+                {
+                    undo.Add(() => UnityEngine.Object.Destroy(tone));
+                }
+            }
             if (prefab.name.StartsWith("Corpse", StringComparison.Ordinal))
             {
                 foreach (tk2dBaseSprite tk in instance.GetComponentsInChildren<tk2dBaseSprite>(true))
@@ -331,7 +609,11 @@ internal static class Infector
             {
                 case SpriteRenderer sr:
                     sprites.Add(sr);
-                    if (Boss != null && sr.transform.IsChildOf(Boss.transform) && (sr.name == "HeroLight" || sr.transform.parent.name == "Glow") && sr.sprite != null && sr.sprite.name.StartsWith("light_effect", StringComparison.Ordinal))
+                    if (Light(sr) is { } shade)
+                    {
+                        shades[sr.GetInstanceID()] = shade;
+                    }
+                    else if (Boss != null && sr.transform.IsChildOf(Boss.transform) && (sr.name == "HeroLight" || sr.transform.parent.name == "Glow") && sr.sprite != null && sr.sprite.name.StartsWith("light_effect", StringComparison.Ordinal))
                     {
                         glows.Add(sr.GetInstanceID());
                     }
@@ -346,6 +628,13 @@ internal static class Infector
                         undo.Add(() => { sr.color = oc; sr.sprite = os; });
                     }
                     Fix(sr);
+                    if (sr.name == "Bubble Sprite" && UnderCorpseOf(sr.transform))
+                    {
+                        PearlSac.Dress(sr);
+                    }
+                    break;
+                case GlobControl glob:
+                    Blood(glob);
                     break;
                 case ParticleSystem ps:
                     Particles(ps, pooled);
@@ -403,51 +692,28 @@ internal static class Infector
         }
     }
 
-    /// <summary>浮台落下时的光柱和尘埃：台子不动，光跟着战场走，不然一片橙里竖着一块直边的蓝。</summary>
-    private static void Dust(GameObject go)
+    /// <summary>房间和浮台不换色，只把大片的光压暗：水面条、水雾、背景光柱、浮台的托光和落下时那根直边的光柱。</summary>
+    private static void Chill(GameObject go)
     {
-        foreach (MeshRenderer mr in go.GetComponentsInChildren<MeshRenderer>(true))
-        {
-            Material o = mr.sharedMaterial;
-            if (o != null && done.Add(mr.GetInstanceID()) && o.name.StartsWith("Rock_Fall_BG", StringComparison.Ordinal))
-            {
-                mr.sharedMaterial = Recolored.Tinted(o);
-                counted++;
-            }
-        }
-        foreach (tk2dBaseSprite tk in go.GetComponentsInChildren<tk2dBaseSprite>(true))
-        {
-            if (tk.name == "Slam Effect" && done.Add(tk.GetInstanceID()))
-            {
-                tk.color = Palette.Warm(tk.color);
-                counted++;
-            }
-        }
         foreach (SpriteRenderer sr in go.GetComponentsInChildren<SpriteRenderer>(true))
         {
-            if (sr.name.StartsWith("Lift Glow", StringComparison.Ordinal) && done.Add(sr.GetInstanceID()))
+            if (Light(sr) is { } shade && done.Add(sr.GetInstanceID()))
             {
-                glows.Add(sr.GetInstanceID());
+                shades[sr.GetInstanceID()] = shade;
                 sprites.Add(sr);
                 Fix(sr);
             }
         }
-        foreach (ParticleSystem ps in go.GetComponentsInChildren<ParticleSystem>(true))
+        foreach (MeshRenderer mr in go.GetComponentsInChildren<MeshRenderer>(true))
         {
-            ParticleSystem.MainModule m = ps.main;
-            Material mat = ps.GetComponent<ParticleSystemRenderer>().sharedMaterial;
-            if (mat != null && mat.HasProperty(mainTex) && mat.mainTexture != null && whites.Contains(mat.mainTexture.name))
+            Material o = mr.sharedMaterial;
+            if (o != null && o.name.StartsWith("Rock_Fall_BG", StringComparison.Ordinal) && done.Add(mr.GetInstanceID()))
             {
-                warm.Add(ps.GetInstanceID());
-            }
-            if (done.Add(ps.GetInstanceID()) && Start(ps, m.startColor, out ParticleSystem.MinMaxGradient n))
-            {
-                m.startColor = n;
+                mr.sharedMaterial = Recolored.Cooled(o, 0.10f, 0.75f);
                 counted++;
             }
         }
     }
-
     internal static bool Knows(Component c) => done.Contains(c.GetInstanceID());
 
     /// <summary>针雨是样条网格，颜色画在贴图里。</summary>
@@ -465,23 +731,47 @@ internal static class Infector
         }
     }
 
+    /// <summary>粒子的起始颜色。没变就返回 false；只有真的重新换了色才跟着淡一次，所以每帧重复调用不会越来越淡。</summary>
     private static bool Start(ParticleSystem ps, ParticleSystem.MinMaxGradient g, out ParticleSystem.MinMaxGradient n)
     {
-        if (warm.Contains(ps.GetInstanceID()))
+        int id = ps.GetInstanceID();
+        bool hit = Tone(id, g, out n);
+        if (hit && fades.TryGetValue(id, out float k))
         {
+            n = Fade(n, k, rigid.Contains(id));
+        }
+        return hit;
+    }
+
+    private static bool Tone(int id, ParticleSystem.MinMaxGradient g, out ParticleSystem.MinMaxGradient n)
+    {
+        if (warm.Contains(id))
+        {
+            Func<Color, Color> f = deep.Contains(id) ? Palette.Deep : Palette.Warm;
             n = g;
             if (g.mode == ParticleSystemGradientMode.Color)
             {
-                n = new ParticleSystem.MinMaxGradient(Palette.Warm(g.color));
+                n = new ParticleSystem.MinMaxGradient(f(g.color));
                 return n.color != g.color;
             }
             if (g.mode == ParticleSystemGradientMode.TwoColors)
             {
-                n = new ParticleSystem.MinMaxGradient(Palette.Warm(g.colorMin), Palette.Warm(g.colorMax));
+                n = new ParticleSystem.MinMaxGradient(f(g.colorMin), f(g.colorMax));
                 return n.colorMin != g.colorMin || n.colorMax != g.colorMax;
             }
         }
         return Palette.Tint(g, out n);
+    }
+
+    private static ParticleSystem.MinMaxGradient Fade(ParticleSystem.MinMaxGradient g, float k, bool colour)
+    {
+        Color A(Color c, float k) => colour ? new Color(c.r * k, c.g * k, c.b * k, c.a) : new Color(c.r, c.g, c.b, c.a * k);
+        return g.mode switch
+        {
+            ParticleSystemGradientMode.Color => new ParticleSystem.MinMaxGradient(A(g.color, k)),
+            ParticleSystemGradientMode.TwoColors => new ParticleSystem.MinMaxGradient(A(g.colorMin, k), A(g.colorMax, k)),
+            _ => g,
+        };
     }
 
     private static void Particles(ParticleSystem ps, bool pooled)
@@ -493,8 +783,27 @@ internal static class Infector
         {
             warm.Add(ps.GetInstanceID());
         }
+        float faint = Faint(ps.transform);
+        if (faint < 1f)
+        {
+            fades[ps.GetInstanceID()] = faint;
+            if (ps.GetComponent("NestedFadeGroupParticleSystem") != null && mat != null && mat.shader.name.Contains("Additive"))
+            {
+                rigid.Add(ps.GetInstanceID());
+            }
+            if (leaking || UnderCorpseOf(ps.transform) || Within(ps.transform, "BlueAngel Heatseeker"))
+            {
+                deep.Add(ps.GetInstanceID());
+            }
+        }
         ParticleSystem.MainModule m = ps.main;
-        if (Start(ps, m.startColor, out ParticleSystem.MinMaxGradient n))
+        bool hit = Start(ps, m.startColor, out ParticleSystem.MinMaxGradient n);
+        if (!hit && faint < 1f)
+        {
+            n = Fade(m.startColor, faint, rigid.Contains(ps.GetInstanceID()));          // 颜色本来就不用换的，也要淡
+            hit = true;
+        }
+        if (hit)
         {
             ParticleSystem.MinMaxGradient o = m.startColor;
             m.startColor = n;
@@ -529,8 +838,34 @@ internal static class Infector
     private static readonly MaterialPropertyBlock block = new();
     private static readonly int mainTex = Shader.PropertyToID("_MainTex");
 
+    /// <summary>她爆开时蹦出来的五坨东西，被打碎时溅的颜色写在组件里。</summary>
+    private static void Blood(GlobControl g)
+    {
+        System.Reflection.FieldInfo f = typeof(GlobControl).GetField("bloodColorOverride", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public);
+        if (f != null && f.FieldType == typeof(Color))
+        {
+            f.SetValue(g, Palette.Blood);
+            counted++;
+        }
+        else
+        {
+            Plugin.Log.LogWarning("the globs changed, their splash keeps its own colour");
+        }
+    }
+
     private static void Tk2d(tk2dBaseSprite tk, bool pooled)
     {
+        if (tk.name == "Radial Burst Effect" && UnderCorpseOf(tk.transform) || tk.name == "Death Glow" && leaking)
+        {
+            Color o = tk.color;
+            tk.color = new Color(Palette.Ember.r, Palette.Ember.g, Palette.Ember.b, o.a);
+            counted++;
+            if (pooled)
+            {
+                undo.Add(() => tk.color = o);
+            }
+            return;
+        }
         if (Palette.IsBlue(tk.color) || tk.name is "Death Glow" or "Slam Effect")
         {
             Color o = tk.color;
@@ -540,6 +875,10 @@ internal static class Infector
             {
                 undo.Add(() => tk.color = o);
             }
+        }
+        if (tk.name.StartsWith("Blue Glob Corpse", StringComparison.Ordinal) && UnderCorpseOf(tk.transform))
+        {
+            tk.color = Dropped;
         }
         // 尸体里爬出来的生命血虫：整张小图集是蓝的，前作里被感染的虫子就是橙的
         if (tk.Collection != null && tk.Collection.name.StartsWith("Health Bugs", StringComparison.Ordinal))
@@ -566,16 +905,19 @@ internal static class Infector
         bool hit = false;
         Color c = sr.color;
         int id = sr.GetInstanceID();
-        if (dims.TryGetValue(id, out float dim))
+        if (shades.TryGetValue(id, out Shade shade))
         {
             // 动画会把颜色写回去：和上次写的不一样才重算，不会越压越暗
             if (!dimmed.TryGetValue(id, out Color was) || Mathf.Abs(was.r - c.r) + Mathf.Abs(was.g - c.g) + Mathf.Abs(was.b - c.b) > 0.004f)
             {
-                Color d = Palette.Warm(c);
-                d = new Color(d.r * dim, d.g * dim, d.b * dim, c.a);
+                Color d = shade.Of(c);
                 dimmed[id] = d;
                 sr.color = d;
                 counted++;
+            }
+            if (shade.Painted && sr.sprite != null && Recolored.Of(sr.sprite) is { } p)
+            {
+                sr.sprite = p;
             }
             return true;
         }
@@ -604,6 +946,12 @@ internal static class Infector
         if (!Active)
         {
             return;
+        }
+        HoldShield();
+        if (Balloon.Alive.Count + Glob.Air.Count > 0 && Dying)
+        {
+            Balloon.PopAll();           // 她一死，场上的寄生球和还在飞的脓液弹也跟着破
+            Glob.PopAll();
         }
         for (int i = sprites.Count - 1; i >= 0; i--)
         {

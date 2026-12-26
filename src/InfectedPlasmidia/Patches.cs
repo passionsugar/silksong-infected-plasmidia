@@ -13,7 +13,7 @@ internal static class HitFlashPatch
     {
         if (Infector.Owns(__instance))
         {
-            color = Palette.Flash;
+            color = Infector.Shielded ? Palette.SoftFlash : Palette.Flash;
         }
     }
 }
@@ -28,7 +28,7 @@ internal static class HealFlashPatch
         {
             return true;
         }
-        __instance.Flash(Palette.Flash, 0.85f, 0.01f, 0.01f, 0.5f);
+        __instance.Flash(Infector.Shielded ? Palette.SoftFlash : Palette.Flash, Infector.Shielded ? 0.55f : 0.85f, 0.01f, 0.01f, 0.5f);
         return false;
     }
 }
@@ -43,12 +43,12 @@ internal static class ExtractFlashPatch
         {
             return true;
         }
-        __instance.Flash(Palette.Flash, 0.9f, 0.2f, 0.01f, 0.2f, 0f, repeating: true);
+        __instance.Flash(Palette.SoftFlash, 0.45f, 0.2f, 0.01f, 0.2f, 0f, repeating: true);
         return false;
     }
 }
 
-/// <summary>咆哮时的青色闪屏。只认这一战状态机里写的那个颜色，大黄蜂自己喝生命血的闪屏不动。</summary>
+/// <summary>咆哮时的青色闪屏。只认这一战状态机里写的那个颜色，大黄蜂自己喝生命血的闪屏不动；尸体爆开的闪屏换成暗橙，只留一半。</summary>
 [HarmonyPatch(typeof(CameraController), nameof(CameraController.ScreenFlash))]
 internal static class ScreenFlashPatch
 {
@@ -56,7 +56,7 @@ internal static class ScreenFlashPatch
     {
         if (Infector.Active && Mathf.Abs(colour.r - 0.3066f) < 0.01f && Mathf.Abs(colour.g - 0.9435f) < 0.01f && colour.b > 0.99f)
         {
-            colour = new Color(1f, 0.62f, 0.26f, colour.a);
+            colour = Infector.Dying ? new Color(Palette.Ember.r, Palette.Ember.g, Palette.Ember.b, colour.a * 0.5f) : new Color(1f, 0.62f, 0.26f, colour.a);
         }
     }
 }

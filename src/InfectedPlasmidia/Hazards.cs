@@ -79,6 +79,10 @@ internal sealed class Balloon : MonoBehaviour, IHitResponder
         }
         Cut++;
         InfectionFx.Splash(transform.position, 9);
+        if (Goo.On && Random.value < 0.4f && Goo.Ground(transform.position, 4f, out RaycastHit2D floor) && floor.normal.y > 0.7f)
+        {
+            Goo.Puddle(gameObject.scene, floor.point, floor.normal, Random.Range(1.0f, 1.6f), Random.Range(4f, 6f));
+        }
         End("balloon_Death");
         return IHitResponder.Response.GenericHit;
     }
@@ -91,6 +95,7 @@ internal sealed class Balloon : MonoBehaviour, IHitResponder
         t += dt;
         age += dt;
         pic.sprite = clip.At(t, phase == Phase.Chase);
+        pic.color = Goo.Near(transform.position);
         if (phase == Phase.Gone)
         {
             if (t >= clip.Length)
@@ -143,6 +148,8 @@ internal sealed class Glob : MonoBehaviour
 {
     private const float Gravity = 21f, Life = 4.5f;
     internal static int Thrown, Landed;
+    /// <summary>还在飞、还能伤人的。</summary>
+    internal static readonly System.Collections.Generic.List<Glob> Air = new();
     private SpriteRenderer pic = null!;
     private Collider2D touch = null!;
     private FxAtlas.Clip clip = null!;
@@ -170,8 +177,24 @@ internal sealed class Glob : MonoBehaviour
         g.transform.position = from;
         g.transform.localScale = new Vector3(size, size, 1f);
         g.SetActive(true);
+        Air.Add(b);
         Thrown++;
     }
+
+    /// <summary>她一死，还在飞的当场碎掉，不再伤人。</summary>
+    internal static void PopAll()
+    {
+        foreach (Glob b in Air.ToArray())
+        {
+            if (b != null)
+            {
+                b.Burst();
+            }
+        }
+        Air.Clear();
+    }
+
+    private void OnDestroy() => Air.Remove(this);
 
     private void Burst()
     {
@@ -180,6 +203,7 @@ internal sealed class Glob : MonoBehaviour
             return;
         }
         stage = 2;
+        Air.Remove(this);
         touch.enabled = false;
         clip = FxAtlas.Get("glob_pop");
         t = 0f;
@@ -192,6 +216,7 @@ internal sealed class Glob : MonoBehaviour
         t += dt;
         age += dt;
         pic.sprite = clip.At(t, stage == 0);
+        pic.color = Goo.Near(transform.position);
         if (stage > 0)
         {
             if (t >= clip.Length)
@@ -216,11 +241,16 @@ internal sealed class Glob : MonoBehaviour
         {
             Landed++;
             stage = 1;
+            Air.Remove(this);
             touch.enabled = false;
             clip = FxAtlas.Get("glob_land");
             t = 0f;
             transform.SetPositionAndRotation(new Vector3(hit.point.x, hit.point.y, p.z), Quaternion.FromToRotation(Vector3.up, hit.normal));
             InfectionFx.Splash(transform.position, 3);
+            if (Goo.On && hit.normal.y > 0.6f && Random.value < 0.3f)
+            {
+                Goo.Puddle(gameObject.scene, hit.point, hit.normal, Random.Range(0.8f, 1.4f), Random.Range(4f, 6f));
+            }
             return;
         }
         transform.position = p + (Vector3)step;

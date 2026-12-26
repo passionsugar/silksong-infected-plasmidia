@@ -15,7 +15,7 @@ namespace InfectedPlasmidia;
 /// 外观（贴图、脓包、粒子和光、受击、溅血）、吼叫，以及两个感染机制：寄生气球、换阶段时发作。
 /// 她的血量和存档不动；机制和吼叫都能在配置里单独关掉。
 /// </summary>
-[BepInPlugin(Id, "Infected Plasmidia", "0.2.0")]
+[BepInPlugin(Id, "Infected Plasmidia", "0.3.0")]
 public sealed class Plugin : BaseUnityPlugin
 {
     public const string Id = "local.silksong.infectedplasmidia";
@@ -31,6 +31,9 @@ public sealed class Plugin : BaseUnityPlugin
     internal static ConfigEntry<bool> Roars = null!;
     internal static ConfigEntry<bool> Balloons = null!;
     internal static ConfigEntry<bool> Fits = null!;
+    internal static ConfigEntry<bool> GooShots = null!;
+    internal static ConfigEntry<bool> Spreads = null!;
+    internal static ConfigEntry<bool> Twitches = null!;
 
     /// <summary>开发自测的原版对照：和正常运行一样，只是不换外观。</summary>
     private static readonly bool vanilla = Environment.GetEnvironmentVariable("IPT_OFF") == "1";
@@ -49,6 +52,9 @@ public sealed class Plugin : BaseUnityPlugin
         Roars = Config.Bind("General", "RadianceRoar", true, "她的吼叫（开场、第三阶段、抓住大黄蜂）换成前作辐光的尖叫。/ Her roars become the Radiance's scream.");
         Balloons = Config.Bind("Mechanics", "ParasiteBalloons", true, "一部分追踪弹换成前作的寄生气球：慢慢追人，一刀就破。/ Some homing shots become parasite balloons: slow, one hit pops them.");
         Fits = Config.Bind("Mechanics", "InfectionFits", true, "血量到 75%、50%、30% 时发作一次：抽搐、脓包鼓起，向四周甩脓液。/ At 75%, 50% and 30% health she convulses and sprays infection.");
+        GooShots = Config.Bind("General", "GooShots", true, "招式命中、落地时溅脓液，光柱换成脓柱。只改样子，判定不变。/ Her attacks splash infection (looks only, same hitboxes).");
+        Spreads = Config.Bind("General", "InfectionSpreads", true, "脓包开场很少，每次发作后变多。关掉就一直是最多的样子。/ Few pustules at first, more after every fit.");
+        Twitches = Config.Bind("General", "Twitches", true, "出招间隙偶尔抽一下，只是动作。/ She twitches now and then between attacks (looks only).");
         SaveRedirect.Setup();
         TexturePack.BeginLoad(Path.Combine(Dir, "textures"));
         FxAtlas.Load(Path.Combine(Dir, "textures"));
@@ -58,7 +64,7 @@ public sealed class Plugin : BaseUnityPlugin
         {
             gameObject.AddComponent<DebugDrive>();
         }
-        Log.LogInfo($"Infected Plasmidia 0.2.0 loaded, enabled={On.Value}");
+        Log.LogInfo($"Infected Plasmidia 0.3.0 loaded, enabled={On.Value}");
     }
 
     private void Update()

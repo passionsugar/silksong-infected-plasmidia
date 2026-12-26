@@ -20,6 +20,7 @@ internal sealed class DebugDrive : MonoBehaviour
     private int shots;
     private string stage = "boot";
     private float lastShot, closeUp;
+    private Transform? target;          // 特写跟着谁
 
     internal static bool Wanted()
     {
@@ -61,6 +62,7 @@ internal sealed class DebugDrive : MonoBehaviour
                 n++;
             }
         }
+        h.Patch(AccessTools.Method(typeof(ForceCameraAspect), nameof(ForceCameraAspect.AutoScaleViewportShared)), new HarmonyMethod(typeof(DebugDrive), nameof(Wide)));
         h.Patch(AccessTools.Method(typeof(HeroBox), "TakeDamageFromDamager"), new HarmonyMethod(typeof(DebugDrive), nameof(Touched)));
         if (n < 6)
         {
@@ -79,6 +81,15 @@ internal sealed class DebugDrive : MonoBehaviour
     }
 
     private static bool NoWriteVoid() => false;
+
+    /// <summary>截图一律按 16:9 算视口：远程桌面缩成竖条时，游戏会加黑边，截出来只剩中间一条。</summary>
+    private static bool Wide(ref Rect newViewPortRect, ref float heightMult, ref float __result)
+    {
+        newViewPortRect = new Rect(0f, 0f, 1f, 1f);
+        heightMult = 1f;
+        __result = 16f / 9f;
+        return false;
+    }
 
     private static readonly System.Collections.Generic.Dictionary<string, int> touches = new();
 
@@ -175,6 +186,40 @@ internal sealed class DebugDrive : MonoBehaviour
         }
     }
 
+    /// <summary>这张截图里插件管着的、正画着的东西：名字、贴图、颜色、离大黄蜂多远。画面哪里不对就来这里查是谁。</summary>
+    private static void Glows(string shot)
+    {
+        System.Text.StringBuilder b = new();
+        Vector3 hero = HeroController.SilentInstance != null ? HeroController.SilentInstance.transform.position : Vector3.zero;
+        foreach (Renderer r in FindObjectsByType<Renderer>(FindObjectsInactive.Exclude, FindObjectsSortMode.None))
+        {
+            ParticleSystem? ps = r is ParticleSystemRenderer ? r.GetComponent<ParticleSystem>() : null;
+            if (!r.enabled || !r.isVisible || ps != null && ps.particleCount == 0 || r is SpriteRenderer { color: { a: < 0.03f } })
+            {
+                continue;
+            }
+            Component c = ps != null ? ps : r is SpriteRenderer ? r : r.GetComponent<tk2dBaseSprite>() is { } tk ? tk : r;
+            if (!Infector.Knows(c) && !r.name.StartsWith("Infect", StringComparison.Ordinal))
+            {
+                continue;
+            }
+            string path = r.name;
+            for (Transform t = r.transform.parent; t != null && t.name != Plugin.BossRoot; t = t.parent)
+            {
+                path = t.name + "/" + path;
+            }
+            Material m = r.sharedMaterial;
+            string what = r is SpriteRenderer s ? (s.sprite != null ? s.sprite.name : "-") + " #" + ColorUtility.ToHtmlStringRGBA(s.color)
+                : c is tk2dBaseSprite k ? k.CurrentSprite.name + " #" + ColorUtility.ToHtmlStringRGBA(k.color)
+                : ps != null ? $"x{ps.particleCount} #{ColorUtility.ToHtmlStringRGBA(ps.main.startColor.color)}" : "";
+            Vector3 p = r.bounds.center;
+            b.AppendLine($"{path} | {what} | {(m != null ? m.name + " / " + m.shader.name : "-")} | ({p.x:F1},{p.y:F1}) size {r.bounds.size.x:F1}x{r.bounds.size.y:F1} hero {Vector2.Distance(p, hero):F1}");
+        }
+        string dir = Path.Combine(Path.GetDirectoryName(shot)!, "near");
+        Directory.CreateDirectory(dir);
+        File.WriteAllText(Path.Combine(dir, Path.GetFileNameWithoutExtension(shot) + ".txt"), b.ToString());
+    }
+
     private Grabber? grabber;
 
     // 桌面会话断开时 Unity 不渲染直接画到屏幕上的镜头：截屏是全黑的，黑暗镜头也没画过，单独重画主镜头会错误地发暗。
@@ -195,7 +240,9 @@ internal sealed class DebugDrive : MonoBehaviour
             grabber = main.gameObject.AddComponent<Grabber>();
         }
         string path = Path.Combine(dir, $"{++shots:000}-{stage}.jpg");
+        Glows(path);
         grabber.Path = path;
+        grabber.Near = target != null && target.gameObject.activeInHierarchy ? (Vector2)main.WorldToViewportPoint(target.position) : null;
         yield return new WaitForEndOfFrame();
         if (grabber.Path == null)
         {
@@ -225,6 +272,7 @@ internal sealed class DebugDrive : MonoBehaviour
     private sealed class Grabber : MonoBehaviour
     {
         internal string? Path;
+        internal Vector2? Near;
         private string size = "";
 
         // 平时由 ClearCamera 清屏；主镜头画进贴图时没人清，上一帧会从半透明的地方透出来（灰色残影）
@@ -252,6 +300,17 @@ internal sealed class DebugDrive : MonoBehaviour
             RenderTexture.active = was;
             RenderTexture.ReleaseTemporary(rt);
             File.WriteAllBytes(path, t.EncodeToJPG(90));
+            // 她的特写：原图里抠 420x420，另放一个文件夹
+            const int side = 420;
+            if (Near is { } n && n.x is > -0.05f and < 1.05f && n.y is > -0.05f and < 1.05f && t.width > side && t.height > side)
+            {
+                Texture2D c = new(side, side, TextureFormat.RGB24, false);
+                c.SetPixels(t.GetPixels(Mathf.Clamp((int)(n.x * t.width) - side / 2, 0, t.width - side), Mathf.Clamp((int)(n.y * t.height) - side / 2, 0, t.height - side), side, side));
+                string near = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(path)!, "near");
+                Directory.CreateDirectory(near);
+                File.WriteAllBytes(System.IO.Path.Combine(near, System.IO.Path.GetFileName(path)), c.EncodeToJPG(92));
+                Destroy(c);
+            }
             Destroy(t);
         }
     }
@@ -322,6 +381,7 @@ internal sealed class DebugDrive : MonoBehaviour
             yield break;
         }
         int max = hm.hp;
+        target = hm.transform;
         Plugin.Log.LogInfo($"TEST: fight on after {Time.time - t0:F1}s, hp {max}");
         string plan = Environment.GetEnvironmentVariable("IPT_PLAN") ?? "100:22,72:18,48:18,28:18";
         foreach (string step in plan.Split(','))
@@ -380,15 +440,27 @@ internal sealed class DebugDrive : MonoBehaviour
         stage = "kill";
         hc.MaxHealth();
         float t1 = Time.time;
+        int air = 0;
         while (hm != null && !hm.isDead && Time.time - t1 < 40f)
         {
-            Hit(hm, 400);
-            yield return new WaitForSeconds(0.5f);
+            // 场景很暗，离大黄蜂远了尸体看不清：等她现身在附近再下手，等太久就算了
+            Vector3 to = hm.transform.position - hc.transform.position;
+            if (Time.time - t1 > 20f || Mathf.Abs(to.x) < 7f && Mathf.Abs(to.y) < 6f && hm.GetComponent<Renderer>().enabled)
+            {
+                for (int i = 0; i < 3; i++)
+                {
+                    Glob.Throw(hm.gameObject.scene, hm.transform.position + new Vector3(i - 1f, 2f, 0f), new Vector2(0f, 9f), 0.85f);     // 看她死的时候还在飞的会不会当场碎
+                }
+                Hit(hm, 400);
+                air = Glob.Air.Count;
+            }
+            yield return new WaitForSeconds(0.25f);
         }
+        Plugin.Log.LogInfo($"TEST: globs in the air when she died {air}, now {Glob.Air.Count}, balloons {Balloon.Alive.Count}");
         Plugin.Log.LogInfo($"TEST: dead={(hm == null || hm.isDead)} after {Time.time - t1:F1}s");
         stage = "death";
-        shotEvery = 0.45f;
-        yield return new WaitForSeconds(8f);
+        shotEvery = 0.2f;
+        yield return Death(Time.time);
         if (Environment.GetEnvironmentVariable("IPT_AGAIN") == "1")
         {
             // 打完离场：对象池里的特效要变回原色
@@ -397,6 +469,61 @@ internal sealed class DebugDrive : MonoBehaviour
             yield return Go(gm, exit.targetScene, exit.entryPoint);
             yield return new WaitForSeconds(2f);
         }
+    }
+
+    /// <summary>死亡的时间线：尸体换了哪些动画、什么时候消失、剧情标记什么时候写。和原版（-Off）对着看，确认只改了样子。</summary>
+    private IEnumerator Death(float t0)
+    {
+        GameObject? corpse = null;
+        string clip = "";
+        bool flag = false, gone = false;
+        System.Collections.Generic.HashSet<int> known = new();
+        foreach (GameObject g in SceneManager.GetSceneByName(Plugin.BossScene).GetRootGameObjects())
+        {
+            known.Add(g.GetInstanceID());
+        }
+        float nextLook = 0f;
+        while (Time.time - t0 < 11f)
+        {
+            float t = Time.time - t0;
+            if (corpse == null && !gone && Time.time >= nextLook)
+            {
+                nextLook = Time.time + 0.1f;
+                foreach (tk2dSpriteAnimator a in FindObjectsByType<tk2dSpriteAnimator>(FindObjectsInactive.Exclude, FindObjectsSortMode.None))
+                {
+                    if (a.name.StartsWith("Corpse Blue Angel", StringComparison.Ordinal))
+                    {
+                        corpse = a.gameObject;
+                        target = a.transform;
+                        Plugin.Log.LogInfo($"TEST: +{t:F2}s corpse out at {a.transform.position}");
+                    }
+                }
+            }
+            if (corpse != null && corpse.activeInHierarchy && corpse.GetComponent<tk2dSpriteAnimator>() is { CurrentClip: { } c } && c.name != clip)
+            {
+                clip = c.name;
+                Plugin.Log.LogInfo($"TEST: +{t:F2}s corpse plays {clip}");
+            }
+            if (!gone && clip.Length > 0 && (corpse == null || !corpse.activeInHierarchy || !corpse.GetComponent<Renderer>().enabled))
+            {
+                gone = true;
+                Plugin.Log.LogInfo($"TEST: +{t:F2}s corpse gone");
+            }
+            if (!flag && PlayerData.instance.defeatedBlueAngel)
+            {
+                flag = true;
+                Plugin.Log.LogInfo($"TEST: +{t:F2}s defeatedBlueAngel set");
+            }
+            foreach (GameObject g in SceneManager.GetSceneByName(Plugin.BossScene).GetRootGameObjects())
+            {
+                if (known.Add(g.GetInstanceID()) && !g.name.StartsWith("Infected", StringComparison.Ordinal) && told.Add("death " + g.name))
+                {
+                    Plugin.Log.LogInfo($"TEST: +{t:F2}s new object {g.name}");
+                }
+            }
+            yield return null;
+        }
+        Plugin.Log.LogInfo($"TEST: death watched, corpse gone={gone}, flag={flag}, control={HeroController.instance.acceptingInput}");
     }
 
     private static IEnumerator Go(GameManager gm, string scene, string gate)

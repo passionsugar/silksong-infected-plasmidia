@@ -3,7 +3,7 @@ import hashlib, os, re, sys, zipfile
 r = sys.argv[1]
 ver = re.search(r"<Version>([\d.]+)</Version>", open(os.path.join(r, "src", "InfectedPlasmidia", "InfectedPlasmidia.csproj"), encoding="utf-8").read()).group(1)
 z = os.path.join(r, "dist", f"InfectedPlasmidia-{ver}.zip")
-need = {"textures": ["angel.bc7.gz", "body.bc7.gz", "dive.bc7.gz", "fx.png", "fx.txt", "hit_orange.png", "spatter_orange.png"],
+need = {"textures": ["angel.bc7.gz", "body.bc7.gz", "dive.bc7.gz", "fx.png", "fx.txt", "hit_orange.png", "spatter_orange.png", "cold.png", "cold.txt", "beam.png"],
         "sounds": [n + ".wav" for n in ("roar", "grab", "roar_far", "fit", "shake", "burst", "pop")]}
 for d, ns in need.items():
     miss = [n for n in ns if not os.path.exists(os.path.join(r, d, n))]

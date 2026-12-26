@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using UnityEngine;
 
 namespace InfectedPlasmidia;
@@ -53,18 +54,40 @@ internal static class Recolored
         return r;
     }
 
-    /// <summary>同一份材质，只把染色换成橙光。</summary>
-    internal static Material Tinted(Material m)
+    /// <summary>同一份材质，只把染色压暗（浮台落下时那根直边的光柱）。</summary>
+    internal static Material Cooled(Material m, float warmth, float k)
     {
         int id = m.GetInstanceID();
         if (!mats.TryGetValue(id, out Material? r) || r == null)
         {
-            r = new Material(m) { color = Palette.Beam(m.color) };
+            r = new Material(m) { color = Palette.Cool(m.color, warmth, k) };
             made.Add(r);
             ours.Add(r.GetInstanceID());
             mats[id] = r;
         }
         return r;
+    }
+
+    /// <summary>针雨光柱的贴图。画好的一份（tools/beam.py）在针后面垫了夹黑丝的脓液；没有那个文件或者尺寸对不上就照常换色。</summary>
+    private const string Beam = "blue_angel_rapid_shot_tiled";
+
+    private static Texture2D? Drawn(Texture like, string file)
+    {
+        string p = Path.Combine(Plugin.Dir, "textures", file);
+        if (!File.Exists(p))
+        {
+            Plugin.Log.LogWarning("missing " + p);
+            return null;
+        }
+        Texture2D n = new(2, 2, TextureFormat.RGBA32, false) { name = like.name + " goo", wrapMode = like.wrapMode, filterMode = like.filterMode };
+        if (!n.LoadImage(File.ReadAllBytes(p), true) || n.width != like.width || n.height != like.height)
+        {
+            Plugin.Log.LogWarning($"{file} does not fit {like.name} ({like.width}x{like.height}), only recoloured");
+            UnityEngine.Object.Destroy(n);
+            return null;
+        }
+        made.Add(n);
+        return n;
     }
 
     internal static Texture2D? Whole(Texture t)
@@ -78,8 +101,9 @@ internal static class Recolored
         // 迪娅自己的针雨贴图大半是白的，按比例判断会漏掉
         if (t.width <= MaxSide && t.height <= MaxSide && (t.name.StartsWith("blue_angel", StringComparison.Ordinal) || LooksBlue(t, Vector2.one, Vector2.zero)))
         {
-            r = Paint(t, 0, 0, t.width, t.height);
-            Plugin.Log.LogInfo($"recoloured texture '{t.name}' {t.width}x{t.height}");
+            r = t.name == Beam && Plugin.GooShots.Value ? Drawn(t, "beam.png") : null;
+            r ??= Paint(t, 0, 0, t.width, t.height);
+            Plugin.Log.LogInfo($"recoloured texture '{t.name}' {t.width}x{t.height}{(r.name == t.name + " goo" ? ", goo with black strands" : "")}");
         }
         textures[id] = r;
         return r;

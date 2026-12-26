@@ -12,6 +12,9 @@ internal sealed class InfectionFx : MonoBehaviour
     private HealthManager? health;
     private Renderer? body;
 
+    /// <summary>滴得多快的倍数（尸体上先多后少）。</summary>
+    internal float Flow { get; set; } = 1f;
+
     private static Texture2D? Load(string file)
     {
         string p = Path.Combine(Plugin.Dir, "textures", file);
@@ -26,7 +29,7 @@ internal sealed class InfectionFx : MonoBehaviour
     }
 
     /// <summary>在任意位置溅一把感染液（气球破、脓液弹落地、发作）。</summary>
-    internal static void Splash(Vector3 at, int count)
+    internal static void Splash(Vector3 at, int count, float force = 1f)
     {
         if (current == null || current.burst == null)
         {
@@ -35,7 +38,7 @@ internal sealed class InfectionFx : MonoBehaviour
         for (int i = 0; i < count; i++)
         {
             float a = Random.Range(0f, Mathf.PI * 2f);
-            current.burst.Emit(new ParticleSystem.EmitParams { position = at, velocity = new Vector3(Mathf.Cos(a), Mathf.Sin(a) + 0.5f, 0f) * Random.Range(3f, 11f), applyShapeToPosition = false }, 1);
+            current.burst.Emit(new ParticleSystem.EmitParams { position = at, velocity = new Vector3(Mathf.Cos(a), Mathf.Sin(a) + 0.5f, 0f) * (Random.Range(3f, 11f) * force), applyShapeToPosition = false }, 1);
         }
     }
 
@@ -73,7 +76,7 @@ internal sealed class InfectionFx : MonoBehaviour
             s.radius = 1.1f;
             drip.Play();
         }
-        if (Plugin.Spatter.Value && health != null)
+        if (Plugin.Spatter.Value)
         {
             burst = Make("Infection Spatter", sh, spatterTex);
             ParticleSystem.MainModule m = burst.main;
@@ -88,6 +91,10 @@ internal sealed class InfectionFx : MonoBehaviour
             s.shapeType = ParticleSystemShapeType.Cone;
             s.angle = 38f;
             s.radius = 0.35f;
+            if (health == null)
+            {
+                return;         // 尸体：不会再挨打
+            }
 
             flash = Make("Infection Hit Flash", sh, flashTex);
             m = flash.main;
@@ -118,7 +125,7 @@ internal sealed class InfectionFx : MonoBehaviour
         m.simulationSpace = ParticleSystemSimulationSpace.World;
         m.scalingMode = ParticleSystemScalingMode.Shape;
         m.maxParticles = 200;
-        m.startColor = Color.white;
+        m.startColor = new Color(0.92f, 0.82f, 0.86f);        // 大黄蜂身边亮，原样会发黄
         ParticleSystem.SizeOverLifetimeModule z = p.sizeOverLifetime;
         z.enabled = true;
         z.size = new ParticleSystem.MinMaxCurve(1f, new AnimationCurve(new Keyframe(0f, 1f), new Keyframe(0.6f, 0.85f), new Keyframe(1f, 0f)));
@@ -159,6 +166,7 @@ internal sealed class InfectionFx : MonoBehaviour
             // 瞬移消失、潜下去时身体不显示，这时不滴
             ParticleSystem.EmissionModule e = drip.emission;
             e.enabled = body == null || body.enabled;
+            e.rateOverTime = 7f * Flow * (0.4f + 0.2f * Pustules.Level);        // 感染越重滴得越多
         }
     }
 

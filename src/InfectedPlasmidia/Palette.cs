@@ -8,10 +8,16 @@ namespace InfectedPlasmidia;
 /// </summary>
 internal static class Palette
 {
-    /// <summary>受击闪光（前作 flashInfected，按调色补偿过）。</summary>
-    internal static readonly Color Flash = new(1f, 0.52f, 0.16f);
+    /// <summary>受击闪光（前作 flashInfected，按调色补偿过，再往橙里收一点：原样是整个身子一片红）。</summary>
+    internal static readonly Color Flash = new(0.893f, 0.622f, 0.390f);
+    /// <summary>蓄力、裹着护罩时的闪光：柔一点的桃橙。那一大颗球整个闪成 Flash 就是一片红。</summary>
+    internal static readonly Color SoftFlash = new(0.764f, 0.617f, 0.452f);
     /// <summary>感染液（前作 spatter_orange，按调色补偿过）。</summary>
     internal static readonly Color Blood = new(1f, 0.62f, 0.26f);
+
+    /// <summary>爆开时的大片亮面：屏幕上是 #c06a38 左右的脓液橙，不到黄。</summary>
+    internal static readonly Color Ember = new(0.70f, 0.49f, 0.26f);
+    internal static readonly Color Cinder = new(0.45f, 0.25f, 0.08f);
 
     /// <summary>身体周围的大片柔光：要够饱和，淡色的光在暗处会被调色翻成蓝的。</summary>
     /// 前作被感染的虫子平时几乎不发光，所以只留四成。已经换过的（比例对得上）不再压，重复调用结果不变。
@@ -26,11 +32,25 @@ internal static class Palette
         return new Color(v, v * 0.66f, v * 0.2f, c.a);
     }
 
-    /// <summary>又大又淡的光柱：暗橙经过调色会偏绿，绿要再少一点。</summary>
-    internal static Color Beam(Color c)
+    /// <summary>场景里的大片光：留着原版的冷色，只掺 warmth 那么一点橙，再整体压到 k 倍。</summary>
+    internal static Color Cool(Color c, float warmth, float k)
+    {
+        Color t = Color.Lerp(c, Tint(c), warmth);
+        return new Color(t.r * k, t.g * k, t.b * k, c.a);
+    }
+
+    /// <summary>招式自带的柔光（滤色叠加的 haze）：桃橙，压到 k 倍。绿和蓝给少了，经过调色就是一片红；给到这么多，暗的地方是灰褐，不抢眼。</summary>
+    internal static Color Haze(Color c, float k)
+    {
+        float v = Mathf.Max(c.r, Mathf.Max(c.g, c.b)) * k;
+        return new Color(v, v * 0.76f, v * 0.40f, c.a);
+    }
+
+    /// <summary>死亡时漏出来的射线、碎屑：白的压成更深的橙，淡下去以后才不会翻蓝。有颜色的同 Warm。</summary>
+    internal static Color Deep(Color c)
     {
         float v = Mathf.Max(c.r, Mathf.Max(c.g, c.b));
-        return new Color(v, v * 0.42f, v * 0.12f, c.a);
+        return v - Mathf.Min(c.r, Mathf.Min(c.g, c.b)) > 0.05f * v ? Tint(c) : new Color(v, v * 0.60f, v * 0.26f, c.a);
     }
 
     /// <summary>白的特效压成暖色；已经有颜色的不动，所以重复调用结果不变。</summary>

@@ -16,10 +16,16 @@ internal static class Mechanics
     private const string FitState = "Infection Fit";
     private static readonly bool[] fitted = new bool[3];
     private static bool control, seekers, grab, pending;
-    private static int groups;
+    private static int groups, step;
+    private static PlayMakerFSM? brain;
+    private static HealthManager? health;
+    private static Twitch? twitch;
+    private static float behind;
     private static GameObject? cutscene;
     internal static int Fits;
     internal static bool Fitting { get; private set; }
+    /// <summary>她自己的状态机开场时记下的满血（神居改过血量也对）。</summary>
+    internal static float MaxHp => Threshold("Max HP");
 
     internal static void Reset()
     {
@@ -27,6 +33,11 @@ internal static class Mechanics
         Array.Clear(fitted, 0, 3);
         groups = 0;
         cutscene = null;
+        brain = null;
+        health = null;
+        twitch = null;
+        behind = 0f;
+        Pustules.Reset();
     }
 
     /// <summary>状态机要等物体第一次激活才初始化，之前改了会被它自己重新读一遍盖掉，所以每帧看一眼，改完为止。</summary>
@@ -43,10 +54,61 @@ internal static class Mechanics
                 cutscene = g.Find("Lens Cutscene Grab") is { } c ? c.gameObject : null;
             }
         }
+        Worsen(boss);
         // 抓取演出时大黄蜂动不了，场上的气球先破掉；她死了也一样
         if (Balloon.Alive.Count > 0 && (cutscene != null && cutscene.activeInHierarchy || boss.GetComponent<HealthManager>() is { isDead: true }))
         {
             Balloon.PopAll();
+        }
+    }
+
+    private static int Threshold(string name) => brain != null ? brain.FsmVariables.FindFsmInt(name)?.Value ?? 0 : 0;
+
+    /// <summary>
+    /// 按血量兜底：正常是发作时恶化一级。原版会跳过第三阶段，要等她俯冲过才换阶段，发作也能在配置里关掉，
+    /// 这些时候血量早就低了却没发作，等一阵子就让脓包自己长出来。
+    /// </summary>
+    private static void Worsen(GameObject boss)
+    {
+        if (brain == null)
+        {
+            brain = boss.GetComponents<PlayMakerFSM>().FirstOrDefault(f => f.FsmName == "Control");
+            health = boss.GetComponent<HealthManager>();
+            return;
+        }
+        if (twitch == null && Plugin.Twitches.Value && control)
+        {
+            twitch = boss.GetComponent<Twitch>();
+            if (twitch == null)
+            {
+                twitch = boss.AddComponent<Twitch>();
+            }
+        }
+        int p2 = Threshold("P2 HP"), hp = health != null ? health.hp : 0;
+        if (p2 <= 0 || hp <= 0 || Fitting || pending)
+        {
+            return;
+        }
+        int want = hp < Threshold("P4 HP") ? 3 : hp < Threshold("P3 HP") ? 2 : hp < p2 ? 1 : 0;
+        int late = want - Pustules.Stage;
+        if (late <= 0)
+        {
+            behind = 0f;
+            return;
+        }
+        behind += Time.deltaTime;
+        if (!Plugin.Fits.Value || !FxAtlas.Ready)
+        {
+            Pustules.Spread(want, "health");
+        }
+        else if (late > 1 && behind > 5f)
+        {
+            Pustules.Spread(want - 1, "health");        // 最后一级还留给发作
+            behind = 0f;
+        }
+        else if (behind > 14f)
+        {
+            Pustules.Spread(want, "health");
         }
     }
 
@@ -181,7 +243,8 @@ internal static class Mechanics
 
         public override void OnEnter()
         {
-            bool first = !fitted[Step];
+            HealthManager? hm = Owner.GetComponent<HealthManager>();
+            bool first = !fitted[Step] && hm != null && hm.hp > 0;        // 血已经打空了就不再发作
             for (int i = 0; i <= Step; i++)
             {
                 fitted[i] = true;
@@ -189,7 +252,8 @@ internal static class Mechanics
             if (first)
             {
                 pending = true;
-                Plugin.Log.LogInfo($"infection fit {Step + 1} of 3 at hp {Owner.GetComponent<HealthManager>()?.hp}");
+                step = Step + 1;
+                Plugin.Log.LogInfo($"infection fit {Step + 1} of 3 at hp {hm!.hp}");
                 Fsm.Event(Go);
                 return;
             }
@@ -226,6 +290,7 @@ internal static class Mechanics
         {
             Fits++;
             Fitting = true;
+            Pustules.Spread(step, "fit");           // 新的脓包就在这次鼓起时长出来
             t = nextLoop = 0f;
             volleys = 0;
             side = UnityEngine.Random.value * 360f;
