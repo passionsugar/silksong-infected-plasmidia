@@ -1,0 +1,86 @@
+# 感染迪娅（Infected Plasmidia）
+
+《空洞骑士：丝之歌》的 Boss mod：把生质迪娅改成前作里被辐光感染的虫子。
+改外观、吼叫，加两个感染机制；她的血量、原有招式和你的存档不动。
+
+*A Hollow Knight: Silksong mod (BepInEx 5) that turns Plasmidia into a boss infected by the Radiance: pustules, orange wings and eyes, the Radiance's screams, parasite balloons and infection fits. Install: unzip into `BepInEx/plugins/`.*
+
+![原版和现在](docs/compare.jpg)
+
+## 安装
+
+1. 装好 BepInEx 5.4。
+2. 到 Releases 下载 `InfectedPlasmidia-x.y.z.zip`，解压后把 `InfectedPlasmidia` 文件夹放进 `BepInEx\plugins\`。
+
+删掉这个文件夹就完全恢复，游戏文件没有改动。
+
+## 外观
+
+照前作的画法：身体保持原来的冷色，橙色只在翅膀、眼睛和脓包上，平时几乎不发光。
+
+- **脓包**：前作的原图，挂在胸、腹、头上逐帧跟着走，左右不对称，会撑破轮廓。
+- **翅膀、眼睛**：前作的桃橙配珊瑚红描边，眼睛没有高光。
+- **抓取演出**：背景压暗，辉光调小。
+- **光、粒子、受击**：都换成感染的橙；挨打溅出感染液，平时身上往下滴。
+- **不变的**：场景、水、浮台、落石、大黄蜂自己的特效。
+
+## 吼叫
+
+开场、第三阶段、抓住大黄蜂的三处，换成前作辐光的尖叫。
+
+## 机制
+
+- **寄生气球**：每隔一群追踪弹，有一颗换成气球。慢慢追着人飘，碰到掉一格血，一刀就破；最多同时三只，九秒后自己散掉。
+- **发作**：血量过 75%、50%、30% 后，她下一次现身先发作一次：抽搐、脓包鼓起（约 0.9 秒的预兆），再向四周甩三轮脓液弹。脓液弹走抛物线，碰到掉一格血，落地就碎。发作时她能被打，也能被打晕。
+
+## 设置
+
+`BepInEx\config\local.silksong.infectedplasmidia.cfg`：
+
+| 项 | 默认 | 作用 |
+|---|---|---|
+| Enabled | true | 总开关，重启游戏后生效 |
+| Drips | true | 身上滴感染液 |
+| Spatter | true | 挨打溅感染液 |
+| RadianceRoar | true | 吼叫换成辐光的 |
+| ParasiteBalloons | true | 寄生气球 |
+| InfectionFits | true | 换阶段时发作 |
+
+## 测试情况
+
+0.2.0 在游戏 1.1.33502 上自动测过：四个血量阶段、抓取、死亡、离场再进场都正常。和神居 mod（silksong-godhome 0.26.4）一起装也测过，之后只补了尸体上的脓包。
+
+已知情况：
+
+- 掉血太快、直接越过 50% 那一档时，原版会跳过第三阶段，那次吼叫和发作也跟着少一次。
+- 白屏淡出时背景会蓝一下，是原版这一战的调色造成的。
+- 游戏更新后如果图集重排，日志会写 `NOT applied`，这时那张图保持原样。
+
+## 从源码编译
+
+需要 .NET SDK。把游戏 `Hollow Knight Silksong_Data\Managed` 里的这些 dll 复制到一个文件夹：
+
+- `Assembly-CSharp.dll`
+- `PlayMaker.dll`
+- `TeamCherry.TK2D.dll`
+
+然后：
+
+```
+dotnet build src/InfectedPlasmidia -c Release -p:SilksongRefDir=<那个文件夹>
+```
+
+不写 `SilksongRefDir` 时，默认找仓库根目录下的 `refs`。
+
+## 目录
+
+- `src/`：插件源码。`DebugDrive.cs`、`SaveRedirect.cs` 是开发自测用的，没有对应的环境变量时不做任何事
+- `textures/`：成品贴图。`*.bc7.gz` 是重新上色的图集，`fx.png` 是脓包、气球、脓液弹，`fx.txt` 是它们的位置和动画
+- `sounds/`：换上去的声音
+- `tools/`：解包、上色、压缩用的 Python 脚本，用法写在每个文件开头
+
+这一战有全屏调色，直接用前作的颜色会被压成红的，所以贴图按调色反算过（`tools/grade.py`）。
+
+## 版权
+
+爱好者作品，和 Team Cherry 无关。贴图和声音取自或改自《空洞骑士》和《空洞骑士：丝之歌》，版权归 Team Cherry，请勿商用。

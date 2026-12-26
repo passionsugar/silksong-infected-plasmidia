@@ -1,0 +1,8 @@
+bin/
+obj/
+out/
+dist/
+refs/
+work/
+__pycache__/
+*.pyc
