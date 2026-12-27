@@ -38,6 +38,8 @@ internal static class Mechanics
         twitch = null;
         behind = 0f;
         Pustules.Reset();
+        Sac.Reset();
+        Sunrise.Reset();
     }
 
     /// <summary>状态机要等物体第一次激活才初始化，之前改了会被它自己重新读一遍盖掉，所以每帧看一眼，改完为止。</summary>
@@ -55,8 +57,9 @@ internal static class Mechanics
             }
         }
         Worsen(boss);
+        Sac.Tick(boss, brain, health);
         // 抓取演出时大黄蜂动不了，场上的气球先破掉；她死了也一样
-        if (Balloon.Alive.Count > 0 && (cutscene != null && cutscene.activeInHierarchy || boss.GetComponent<HealthManager>() is { isDead: true }))
+        if (Balloon.Alive.Count > 0 && (Sunrise.On || cutscene != null && cutscene.activeInHierarchy || boss.GetComponent<HealthManager>() is { isDead: true }))
         {
             Balloon.PopAll();
         }
@@ -161,6 +164,7 @@ internal static class Mechanics
     {
         Swap(fsm, "Roar", "roar");
         Swap(fsm, "P3 Roar", "roar_far");
+        Sac.Edit(fsm);
         if (!Plugin.Fits.Value || !FxAtlas.Ready)
         {
             return;
@@ -216,7 +220,11 @@ internal static class Mechanics
         Plugin.Log.LogInfo($"parasite balloons mixed into {n} homing-shot states");
     }
 
-    private static void Grab(Fsm fsm) => Swap(fsm, "Grab", "grab");
+    private static void Grab(Fsm fsm)
+    {
+        Swap(fsm, "Grab", "grab");
+        Sunrise.Edit(fsm);
+    }
 
     /// <summary>隔一群换一颗，场上最多三只。</summary>
     private static bool BalloonTurn() => ++groups % 2 == 0 && Balloon.Alive.Count < Balloon.Most && !pending;

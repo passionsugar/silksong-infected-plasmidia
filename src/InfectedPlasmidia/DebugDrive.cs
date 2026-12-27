@@ -13,7 +13,7 @@ namespace InfectedPlasmidia;
 /// </summary>
 internal sealed class DebugDrive : MonoBehaviour
 {
-    private static int slot;
+    private static int slot, hitch;     // hitch：投技影片的前 1.5 秒里每帧故意卡这么多毫秒；负数是放到 1 秒时只卡一下
     private static string dir = "";
     private float shotEvery = 1.2f;
     private float nextShot = float.MaxValue;
@@ -42,6 +42,11 @@ internal sealed class DebugDrive : MonoBehaviour
             return false;
         }
         Directory.CreateDirectory(dir);
+        int.TryParse(Environment.GetEnvironmentVariable("IPT_HITCH") ?? "", out hitch);
+        if (int.TryParse(Environment.GetEnvironmentVariable("IPT_CLOCK") ?? "", out int clock))
+        {
+            Sunrise.Clock = (UnityEngine.Video.VideoTimeUpdateMode)clock;
+        }
         return BlockSaves();
     }
 
@@ -124,25 +129,31 @@ internal sealed class DebugDrive : MonoBehaviour
                     Plugin.Log.LogInfo($"TEST title +{i}s: {t.name} = [{t.text}] font {t.font.name}, missing [{miss}]");
                 }
             }
-            Camera hud = GameCameras.instance.hudCamera;
-            RenderTexture rt = RenderTexture.GetTemporary(1600, 900, 24), old = hud.targetTexture, was = RenderTexture.active;
-            CameraClearFlags flags = hud.clearFlags;
-            Color back = hud.backgroundColor;
-            hud.targetTexture = rt;
-            hud.clearFlags = CameraClearFlags.SolidColor;
-            hud.backgroundColor = new Color(0.1f, 0.1f, 0.14f);
-            hud.Render();
-            RenderTexture.active = rt;
-            Texture2D pic = new(1600, 900, TextureFormat.RGB24, false);
-            pic.ReadPixels(new Rect(0, 0, 1600, 900), 0, 0);
-            hud.targetTexture = old;
-            hud.clearFlags = flags;
-            hud.backgroundColor = back;
-            RenderTexture.active = was;
-            RenderTexture.ReleaseTemporary(rt);
-            File.WriteAllBytes(Path.Combine(dir, $"title{i}.jpg"), pic.EncodeToJPG(92));
-            Destroy(pic);
+            Hud(Path.Combine(dir, $"title{i}.jpg"));
         }
+    }
+
+    /// <summary>界面镜头单独画一张。投技的影片也在这一层。</summary>
+    private static void Hud(string file)
+    {
+        Camera hud = GameCameras.instance.hudCamera;
+        RenderTexture rt = RenderTexture.GetTemporary(1600, 900, 24), old = hud.targetTexture, was = RenderTexture.active;
+        CameraClearFlags flags = hud.clearFlags;
+        Color back = hud.backgroundColor;
+        hud.targetTexture = rt;
+        hud.clearFlags = CameraClearFlags.SolidColor;
+        hud.backgroundColor = new Color(0.1f, 0.1f, 0.14f);
+        hud.Render();
+        RenderTexture.active = rt;
+        Texture2D pic = new(1600, 900, TextureFormat.RGB24, false);
+        pic.ReadPixels(new Rect(0, 0, 1600, 900), 0, 0);
+        hud.targetTexture = old;
+        hud.clearFlags = flags;
+        hud.backgroundColor = back;
+        RenderTexture.active = was;
+        RenderTexture.ReleaseTemporary(rt);
+        File.WriteAllBytes(file, pic.EncodeToJPG(92));
+        Destroy(pic);
     }
 
     private void Start() => StartCoroutine(Guard(Run()));
@@ -182,9 +193,18 @@ internal sealed class DebugDrive : MonoBehaviour
     private void Update()
     {
         AudioListener.volume = 0f;
+        if (hitch > 0 && Sunrise.Seconds is > 0f and < 1.5f)
+        {
+            System.Threading.Thread.Sleep(hitch);
+        }
+        else if (hitch < 0 && Sunrise.Seconds > 1f)
+        {
+            System.Threading.Thread.Sleep(-hitch);
+            hitch = 0;
+        }
         if (nextShot < float.MaxValue && (Mechanics.Fitting || Time.time < closeUp))
         {
-            nextShot = Mathf.Min(nextShot, lastShot + 0.3f);
+            nextShot = Mathf.Min(nextShot, lastShot + (stage.StartsWith("grab", StringComparison.Ordinal) ? 0.15f : 0.3f));
         }
         if (Time.unscaledTime >= nextShot)
         {
@@ -264,6 +284,48 @@ internal sealed class DebugDrive : MonoBehaviour
         File.WriteAllText(Path.Combine(dir, Path.GetFileNameWithoutExtension(shot) + ".txt"), b.ToString());
     }
 
+    private static Camera? far;
+
+    /// <summary>抓取演出的远景：虚化镜头单独存一份，记下巨大本体在不在、画没画。</summary>
+    private static void Backdrop(string shot)
+    {
+        System.Text.StringBuilder b = new();
+        foreach (Camera c in Camera.allCameras)
+        {
+            b.Append($"{c.name} at {c.transform.position} clip {c.nearClipPlane:F1}-{c.farClipPlane:F1} depth {c.depth} rt {(c.targetTexture != null ? c.targetTexture.width + "x" + c.targetTexture.height : "-")}; ");
+            if (c.name == "BlurCamera" && c.targetTexture is { } rt)
+            {
+                c.Render();         // 桌面断开时它自己画出来是全黑的：手动画好，这一帧先关掉它，别被盖掉
+                c.enabled = false;
+                far = c;
+                RenderTexture was = RenderTexture.active, flat = RenderTexture.GetTemporary(rt.width, rt.height, 0, RenderTextureFormat.ARGB32);
+                Graphics.Blit(rt, flat);
+                RenderTexture.active = flat;
+                Texture2D t = new(rt.width, rt.height, TextureFormat.RGB24, false);
+                t.ReadPixels(new Rect(0, 0, rt.width, rt.height), 0, 0);
+                RenderTexture.active = was;
+                RenderTexture.ReleaseTemporary(flat);
+                string dir = Path.Combine(Path.GetDirectoryName(shot)!, "near");
+                Directory.CreateDirectory(dir);
+                File.WriteAllBytes(Path.Combine(dir, Path.GetFileNameWithoutExtension(shot) + "-blur.jpg"), t.EncodeToJPG(90));
+                Destroy(t);
+            }
+        }
+        for (int i = 0; i < BlurPlane.BlurPlaneCount; i++)
+        {
+            Renderer q = BlurPlane.GetBlurPlane(i).GetComponent<Renderer>();
+            b.Append($"PLANE {q.bounds.center} size {q.bounds.size} on {q.enabled} seen {q.isVisible} mat {q.sharedMaterial.name}/{q.sharedMaterial.shader.name}; ");
+        }
+        foreach (SpriteRenderer sr in FindObjectsByType<SpriteRenderer>(FindObjectsInactive.Exclude, FindObjectsSortMode.None))
+        {
+            if (sr.name.StartsWith("Main Body", StringComparison.Ordinal) || sr.name is "Eye_Flare" or "black_fader_moon" or "flare_back" or "Blanker_white")
+            {
+                b.Append($"{sr.transform.root.name}/{(sr.transform.parent != null && sr.transform.parent.parent != null ? sr.transform.parent.parent.name : "-")}/{sr.name} [{(sr.sprite != null ? sr.sprite.name : "-")}] {sr.bounds.center} size {sr.bounds.size} a {sr.color.a:F2} seen {sr.isVisible}; ");
+            }
+        }
+        Plugin.Log.LogInfo($"TEST backdrop {Path.GetFileNameWithoutExtension(shot)}: {b}");
+    }
+
     private Grabber? grabber;
 
     // 桌面会话断开时 Unity 不渲染直接画到屏幕上的镜头：截屏是全黑的，黑暗镜头也没画过，单独重画主镜头会错误地发暗。
@@ -285,9 +347,22 @@ internal sealed class DebugDrive : MonoBehaviour
         }
         string path = Path.Combine(dir, $"{++shots:000}-{stage}.jpg");
         Glows(path);
+        if (stage.StartsWith("grab", StringComparison.Ordinal))
+        {
+            Backdrop(path);
+            Hud(Path.Combine(dir, "near", Path.GetFileNameWithoutExtension(path) + "-hud.jpg"));
+            Color f = ScreenFaderUtils.GetColour();
+            PlayMakerFSM? g = target != null ? Array.Find(target.parent.Find("Grab Cutscene Control").GetComponents<PlayMakerFSM>(), x => x.FsmName == "Control") : null;
+            Plugin.Log.LogInfo($"TEST film shot {shots} t {Time.time:F2} [{(g != null ? g.ActiveStateName : "-")}] {Sunrise.State}; fader {f}; health {PlayerData.instance.health}");
+        }
         grabber.Path = path;
         grabber.Near = target != null && target.gameObject.activeInHierarchy ? (Vector2)main.WorldToViewportPoint(target.position) : null;
         yield return new WaitForEndOfFrame();
+        if (far != null)
+        {
+            far.enabled = true;
+            far = null;
+        }
         if (grabber.Path == null)
         {
             yield break;            // 这一帧游戏自己画了
@@ -432,8 +507,15 @@ internal sealed class DebugDrive : MonoBehaviour
         {
             string[] kv = step.Split(':');
             bool wantDeath = kv[0].EndsWith("x", StringComparison.Ordinal);      // 60x:20 = 只剩一格血时抓一次（被抓死）
-            bool wantGrab = wantDeath || kv[0].EndsWith("g", StringComparison.Ordinal);       // 74g:20 = 这一段里强制抓一次
-            kv[0] = kv[0].TrimEnd('g', 'x');
+            bool wantGrab = wantDeath || kv[0].EndsWith("g", StringComparison.Ordinal) || kv[0].EndsWith("p", StringComparison.Ordinal);       // 74g:20 = 这一段里强制抓一次
+            // 88s:20 = 这一段里让她缩进脓囊一次，憋到炸；88b:20 = 缩进去以后把它打破
+            bool wantSwell = kv[0].EndsWith("s", StringComparison.Ordinal), wantBreak = kv[0].EndsWith("b", StringComparison.Ordinal);
+            bool wantPause = kv[0].EndsWith("p", StringComparison.Ordinal);     // 74p:20 = 抓一次，影片放到一半时暂停两秒半
+            float pausedAt = 0f;
+            bool sac = false;
+            int sacHp = 0;
+            float nextPoke = 0f;
+            kv[0] = kv[0].TrimEnd('g', 'x', 's', 'b', 'p');
             stage = "hp" + kv[0];
             float grabAt = Time.time + 11f;
             if (hm == null || hm.isDead)
@@ -461,6 +543,44 @@ internal sealed class DebugDrive : MonoBehaviour
                     Plugin.Log.LogInfo($"TEST: forcing the grab cutscene from [{g.ActiveStateName}]");
                     g.SendEvent("HORNET CAUGHT");
                 }
+                if (wantPause && (pausedAt == 0f ? Sunrise.Seconds > 1.9f : Time.realtimeSinceStartup - pausedAt > 2.5f))
+                {
+                    wantPause = pausedAt == 0f;
+                    pausedAt = Time.realtimeSinceStartup;
+                    Plugin.Log.LogInfo($"TEST: {(wantPause ? "pausing" : "resuming")} in the film, {Sunrise.State}");
+                    gm.StartCoroutine(gm.PauseGameToggle(false));
+                }
+                if (wantSwell || wantBreak)
+                {
+                    PlayMakerFSM c = Array.Find(hm.GetComponents<PlayMakerFSM>(), f => f.FsmName == "Control");
+                    if (Sac.Inside || c.ActiveStateName.StartsWith("Bubble", StringComparison.Ordinal))
+                    {
+                        if (!sac)
+                        {
+                            sac = true;
+                            sacHp = hm.hp;
+                            nextPoke = Time.time + 1.6f;
+                            stage = (wantBreak ? "break" : "swell") + kv[0];
+                            closeUp = Time.time + 12f;
+                            Plugin.Log.LogInfo($"TEST: sac up at hp {sacHp}");
+                        }
+                        else if (wantBreak && Sac.Inside && Time.time > nextPoke && hm.transform.parent.Find("Blue Angel Bubble") is { } bub && bub.gameObject.activeInHierarchy)
+                        {
+                            nextPoke = Time.time + 0.35f;
+                            Hit(bub.GetComponent<HealthManager>(), 30);
+                        }
+                        nextHit = Time.time + 1f;       // 里面不打她，血量只能是它自己变的
+                    }
+                    else if (sac)
+                    {
+                        wantSwell = wantBreak = false;
+                        Plugin.Log.LogInfo($"TEST: sac over in [{c.ActiveStateName}], hp {sacHp} -> {hm.hp}, swollen {Sac.Swollen} broken {Sac.Broken} blown {Sac.Blown}, leaked {Sac.Leaked}");
+                    }
+                    else
+                    {
+                        c.FsmVariables.FindFsmInt("Attacks Until Heal").Value = 0;
+                    }
+                }
                 if (Time.time > nextHit)
                 {
                     nextHit = Time.time + 2.3f;
@@ -479,6 +599,7 @@ internal sealed class DebugDrive : MonoBehaviour
                 yield return null;
             }
         }
+        Plugin.Log.LogInfo($"TEST: sacs swollen {Sac.Swollen} broken {Sac.Broken} blown {Sac.Blown}, leaked {Sac.Leaked}, rained {Sac.Rained}");
         Plugin.Log.LogInfo($"TEST: fits {Mechanics.Fits}, balloons {Balloon.Made} made {Balloon.Cut} cut, globs {Glob.Thrown} thrown {Glob.Landed} landed; touched: {string.Join(", ", System.Linq.Enumerable.Select(touches, kv => kv.Key + " x" + kv.Value))}");
         Camera cam = GameCameras.instance.mainCamera;
         Plugin.Log.LogInfo($"TEST: camera sorting {cam.transparencySortMode}");
