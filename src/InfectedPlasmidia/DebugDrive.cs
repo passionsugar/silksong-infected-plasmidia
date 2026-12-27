@@ -441,6 +441,7 @@ internal sealed class DebugDrive : MonoBehaviour
                 break;
             }
             hm.hp = Mathf.Max(1, max * int.Parse(kv[0]) / 100);
+            Plugin.Log.LogInfo("TEST air: " + Air.State());
             hc.MaxHealth();         // 大黄蜂站着不动，不回血撑不到最后
             Plugin.Log.LogInfo($"TEST: stage {stage}, hp {hm.hp}");
             float end = Time.time + float.Parse(kv[1], System.Globalization.CultureInfo.InvariantCulture), nextHit = Time.time + 1f;

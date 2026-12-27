@@ -5,7 +5,7 @@
     <Nullable>enable</Nullable>
     <AssemblyName>InfectedPlasmidia</AssemblyName>
     <RootNamespace>InfectedPlasmidia</RootNamespace>
-    <Version>0.3.1</Version>
+    <Version>0.4.0</Version>
     <DebugType>none</DebugType>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <NoWarn>$(NoWarn);MSB3270;MSB3277</NoWarn>

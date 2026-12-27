@@ -15,7 +15,7 @@ internal sealed class InfectionFx : MonoBehaviour
     /// <summary>滴得多快的倍数（尸体上先多后少）。</summary>
     internal float Flow { get; set; } = 1f;
 
-    private static Texture2D? Load(string file)
+    internal static Texture2D? Load(string file)
     {
         string p = Path.Combine(Plugin.Dir, "textures", file);
         if (!File.Exists(p))

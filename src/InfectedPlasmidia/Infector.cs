@@ -181,6 +181,7 @@ internal static class Infector
             Calm(root.transform.Find("Grab Cutscene Control"));
             Plugin.Log.LogInfo($"lights held down: {shades.Count} sprites, {fades.Count} particle systems, {shieldFrames.Count} shield frames");
             GooWatch.Begin(root, Boss);
+            Air.Begin(scene, root);
         }
         Pustules.Attach(Boss);
         // 尸体是开场就做好、藏在她身上的（EnemyDeathEffects.PreInstantiate），不走 Spawned
@@ -414,6 +415,7 @@ internal static class Infector
         corpseFsm = null;
         blown = leaking = false;
         Goo.Clear();
+        Air.Clear();
         Mechanics.Reset();
         Recolored.Clear();
         Active = false;
@@ -948,6 +950,7 @@ internal static class Infector
             return;
         }
         HoldShield();
+        Air.Keep();
         if (Balloon.Alive.Count + Glob.Air.Count > 0 && Dying)
         {
             Balloon.PopAll();           // 她一死，场上的寄生球和还在飞的脓液弹也跟着破

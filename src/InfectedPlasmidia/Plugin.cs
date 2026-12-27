@@ -15,7 +15,7 @@ namespace InfectedPlasmidia;
 /// 外观（贴图、脓包、粒子和光、受击、溅血）、吼叫，以及两个感染机制：寄生气球、换阶段时发作。
 /// 她的血量和存档不动；机制和吼叫都能在配置里单独关掉。
 /// </summary>
-[BepInPlugin(Id, "Infected Plasmidia", "0.3.1")]
+[BepInPlugin(Id, "Infected Plasmidia", "0.4.0")]
 public sealed class Plugin : BaseUnityPlugin
 {
     public const string Id = "local.silksong.infectedplasmidia";
@@ -34,6 +34,7 @@ public sealed class Plugin : BaseUnityPlugin
     internal static ConfigEntry<bool> GooShots = null!;
     internal static ConfigEntry<bool> Spreads = null!;
     internal static ConfigEntry<bool> Twitches = null!;
+    internal static ConfigEntry<bool> InfectedAir = null!;
 
     /// <summary>开发自测的原版对照：和正常运行一样，只是不换外观。</summary>
     private static readonly bool vanilla = Environment.GetEnvironmentVariable("IPT_OFF") == "1";
@@ -55,6 +56,7 @@ public sealed class Plugin : BaseUnityPlugin
         GooShots = Config.Bind("General", "GooShots", true, "招式命中、落地时溅脓液，光柱换成脓柱。只改样子，判定不变。/ Her attacks splash infection (looks only, same hitboxes).");
         Spreads = Config.Bind("General", "InfectionSpreads", true, "脓包开场很少，每次发作后变多。关掉就一直是最多的样子。/ Few pustules at first, more after every fit.");
         Twitches = Config.Bind("General", "Twitches", true, "出招间隙偶尔抽一下，只是动作。/ She twitches now and then between attacks (looks only).");
+        InfectedAir = Config.Bind("General", "InfectedAir", true, "房间里飘的蓝光点换成前作感染区的橙光点和暗橙的烟。/ The blue lights floating in the arena become the orange motes and dim smoke of the Infected Crossroads.");
         SaveRedirect.Setup();
         TexturePack.BeginLoad(Path.Combine(Dir, "textures"));
         FxAtlas.Load(Path.Combine(Dir, "textures"));
@@ -64,7 +66,7 @@ public sealed class Plugin : BaseUnityPlugin
         {
             gameObject.AddComponent<DebugDrive>();
         }
-        Log.LogInfo($"Infected Plasmidia 0.3.1 loaded, enabled={On.Value}");
+        Log.LogInfo($"Infected Plasmidia 0.4.0 loaded, enabled={On.Value}");
     }
 
     private void Update()
