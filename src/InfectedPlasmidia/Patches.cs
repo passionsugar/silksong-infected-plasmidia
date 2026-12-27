@@ -1,6 +1,7 @@
 using System;
 using System.Reflection;
 using HarmonyLib;
+using TeamCherry.Localization;
 using UnityEngine;
 
 namespace InfectedPlasmidia;
@@ -89,6 +90,30 @@ internal static class SpawnPatch
         if (Infector.Active && prefab != null && __result != null)
         {
             Infector.Spawned(prefab, __result);
+        }
+    }
+}
+
+/// <summary>出场标题的名字。只在她的场地里换，别处（图鉴、神居大厅）还是原名；中文以外的语言不动。</summary>
+[HarmonyPatch(typeof(Language), nameof(Language.Get), typeof(string), typeof(string))]
+internal static class TitlePatch
+{
+    internal const string Key = "BAY_BLUE_ANGEL_MAIN";
+
+    private static void Postfix(string key, ref string __result)
+    {
+        if (key != Key || !Infector.Active)
+        {
+            return;
+        }
+        switch (Language.CurrentLanguage())
+        {
+            case LanguageCode.ZH:
+                __result = "瘟疫迪娅";
+                break;
+            case LanguageCode.ZH_TW:
+                __result = "瘟疫黛雅";
+                break;
         }
     }
 }

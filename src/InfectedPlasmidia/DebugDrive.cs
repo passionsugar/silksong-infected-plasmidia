@@ -64,6 +64,7 @@ internal sealed class DebugDrive : MonoBehaviour
         }
         h.Patch(AccessTools.Method(typeof(ForceCameraAspect), nameof(ForceCameraAspect.AutoScaleViewportShared)), new HarmonyMethod(typeof(DebugDrive), nameof(Wide)));
         h.Patch(AccessTools.Method(typeof(HeroBox), "TakeDamageFromDamager"), new HarmonyMethod(typeof(DebugDrive), nameof(Touched)));
+        h.Patch(AccessTools.Method(typeof(HutongGames.PlayMaker.Actions.DisplayBossTitle), "OnEnter"), postfix: new HarmonyMethod(typeof(DebugDrive), nameof(TitleShown)));
         if (n < 6)
         {
             Plugin.Log.LogError($"TEST: only {n} save writers blocked, the test will not run");
@@ -98,6 +99,49 @@ internal sealed class DebugDrive : MonoBehaviour
         if (damageHero != null)
         {
             touches[damageHero.name] = touches.TryGetValue(damageHero.name, out int k) ? k + 1 : 1;
+        }
+    }
+
+    private static void TitleShown()
+    {
+        if (FindAnyObjectByType<DebugDrive>() is { } me)
+        {
+            me.StartCoroutine(me.Title());
+        }
+    }
+
+    /// <summary>出场标题：写了什么字、字体里有没有这些字，再把界面镜头单独画一张（平时的截图里没有界面）。</summary>
+    private IEnumerator Title()
+    {
+        for (int i = 1; i <= 3; i++)
+        {
+            yield return new WaitForSeconds(1f);
+            foreach (TMProOld.TMP_Text t in ManagerSingleton<AreaTitle>.Instance.GetComponentsInChildren<TMProOld.TMP_Text>())
+            {
+                if (!string.IsNullOrEmpty(t.text))
+                {
+                    string miss = string.Concat(System.Linq.Enumerable.Where(t.text, c => !t.font.HasCharacter(c, true)));
+                    Plugin.Log.LogInfo($"TEST title +{i}s: {t.name} = [{t.text}] font {t.font.name}, missing [{miss}]");
+                }
+            }
+            Camera hud = GameCameras.instance.hudCamera;
+            RenderTexture rt = RenderTexture.GetTemporary(1600, 900, 24), old = hud.targetTexture, was = RenderTexture.active;
+            CameraClearFlags flags = hud.clearFlags;
+            Color back = hud.backgroundColor;
+            hud.targetTexture = rt;
+            hud.clearFlags = CameraClearFlags.SolidColor;
+            hud.backgroundColor = new Color(0.1f, 0.1f, 0.14f);
+            hud.Render();
+            RenderTexture.active = rt;
+            Texture2D pic = new(1600, 900, TextureFormat.RGB24, false);
+            pic.ReadPixels(new Rect(0, 0, 1600, 900), 0, 0);
+            hud.targetTexture = old;
+            hud.clearFlags = flags;
+            hud.backgroundColor = back;
+            RenderTexture.active = was;
+            RenderTexture.ReleaseTemporary(rt);
+            File.WriteAllBytes(Path.Combine(dir, $"title{i}.jpg"), pic.EncodeToJPG(92));
+            Destroy(pic);
         }
     }
 
