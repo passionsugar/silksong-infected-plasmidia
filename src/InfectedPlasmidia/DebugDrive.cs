@@ -14,6 +14,8 @@ namespace InfectedPlasmidia;
 internal sealed class DebugDrive : MonoBehaviour
 {
     private static int slot, hitch;     // hitch：投技影片的前 1.5 秒里每帧故意卡这么多毫秒；负数是放到 1 秒时只卡一下
+    private static int crawl;           // IPT_HITCH=all250：演出全程每帧都卡 250 毫秒
+    private static bool breakFilm;      // IPT_HITCH=fail：黑下来以后让影片出错
     private static string dir = "";
     private float shotEvery = 1.2f;
     private float nextShot = float.MaxValue;
@@ -42,7 +44,13 @@ internal sealed class DebugDrive : MonoBehaviour
             return false;
         }
         Directory.CreateDirectory(dir);
-        int.TryParse(Environment.GetEnvironmentVariable("IPT_HITCH") ?? "", out hitch);
+        string slow = Environment.GetEnvironmentVariable("IPT_HITCH") ?? "";
+        int.TryParse(slow, out hitch);
+        breakFilm = slow == "fail";
+        if (slow.StartsWith("all", StringComparison.Ordinal))
+        {
+            int.TryParse(slow.Substring(3), out crawl);
+        }
         if (int.TryParse(Environment.GetEnvironmentVariable("IPT_CLOCK") ?? "", out int clock))
         {
             Sunrise.Clock = (UnityEngine.Video.VideoTimeUpdateMode)clock;
@@ -70,6 +78,10 @@ internal sealed class DebugDrive : MonoBehaviour
         h.Patch(AccessTools.Method(typeof(ForceCameraAspect), nameof(ForceCameraAspect.AutoScaleViewportShared)), new HarmonyMethod(typeof(DebugDrive), nameof(Wide)));
         h.Patch(AccessTools.Method(typeof(HeroBox), "TakeDamageFromDamager"), new HarmonyMethod(typeof(DebugDrive), nameof(Touched)));
         h.Patch(AccessTools.Method(typeof(HutongGames.PlayMaker.Actions.DisplayBossTitle), "OnEnter"), postfix: new HarmonyMethod(typeof(DebugDrive), nameof(TitleShown)));
+        if (DebugRecord.Wanted)
+        {
+            DebugRecord.Patch(h);
+        }
         if (n < 6)
         {
             Plugin.Log.LogError($"TEST: only {n} save writers blocked, the test will not run");
@@ -192,7 +204,19 @@ internal sealed class DebugDrive : MonoBehaviour
 
     private void Update()
     {
-        AudioListener.volume = 0f;
+        if (!DebugRecord.On)
+        {
+            AudioListener.volume = 0f;
+        }
+        if (crawl > 0 && Sunrise.On)
+        {
+            System.Threading.Thread.Sleep(crawl);
+        }
+        if (breakFilm && Sunrise.On && Cut?.ActiveStateName == "Catch Effect")
+        {
+            breakFilm = false;
+            Sunrise.Break();
+        }
         if (hitch > 0 && Sunrise.Seconds is > 0f and < 1.5f)
         {
             System.Threading.Thread.Sleep(hitch);
@@ -204,9 +228,9 @@ internal sealed class DebugDrive : MonoBehaviour
         }
         if (nextShot < float.MaxValue && (Mechanics.Fitting || Time.time < closeUp))
         {
-            nextShot = Mathf.Min(nextShot, lastShot + (stage.StartsWith("grab", StringComparison.Ordinal) ? 0.15f : 0.3f));
+            nextShot = Mathf.Min(nextShot, lastShot + (!stage.StartsWith("grab", StringComparison.Ordinal) ? 0.3f : Cut?.ActiveStateName is "Damage Cutscene" or "Deal Damage" ? 0.05f : 0.15f));
         }
-        if (Time.unscaledTime >= nextShot)
+        if (Time.unscaledTime >= nextShot && !DebugRecord.Wanted)      // 录音时不截图：截图会拖慢游戏，声音的先后就不准了
         {
             lastShot = Time.unscaledTime;
             nextShot = Time.unscaledTime + shotEvery;
@@ -327,6 +351,10 @@ internal sealed class DebugDrive : MonoBehaviour
     }
 
     private Grabber? grabber;
+    private PlayMakerFSM? cut;
+
+    /// <summary>投技演出的状态机。</summary>
+    private PlayMakerFSM? Cut => cut != null ? cut : cut = target != null ? Array.Find(target.parent.Find("Grab Cutscene Control").GetComponents<PlayMakerFSM>(), x => x.FsmName == "Control") : null;
 
     // 桌面会话断开时 Unity 不渲染直接画到屏幕上的镜头：截屏是全黑的，黑暗镜头也没画过，单独重画主镜头会错误地发暗。
     // 所以用游戏自己的“内部渲染分辨率”（CameraRenderScaled）把主镜头接到 1600x900 的贴图上，手动带动一次，之后每帧就照常画；
@@ -352,8 +380,8 @@ internal sealed class DebugDrive : MonoBehaviour
             Backdrop(path);
             Hud(Path.Combine(dir, "near", Path.GetFileNameWithoutExtension(path) + "-hud.jpg"));
             Color f = ScreenFaderUtils.GetColour();
-            PlayMakerFSM? g = target != null ? Array.Find(target.parent.Find("Grab Cutscene Control").GetComponents<PlayMakerFSM>(), x => x.FsmName == "Control") : null;
-            Plugin.Log.LogInfo($"TEST film shot {shots} t {Time.time:F2} [{(g != null ? g.ActiveStateName : "-")}] {Sunrise.State}; fader {f}; health {PlayerData.instance.health}");
+            PlayMakerFSM? g = Cut;
+            Plugin.Log.LogInfo($"TEST film shot {shots} t {Time.time:F2} [{(g != null ? g.ActiveStateName : "-")}] {Sunrise.State}; fader {f}; health {PlayerData.instance.health}; fps {1f / Mathf.Max(0.001f, Time.smoothDeltaTime):F0}");
         }
         grabber.Path = path;
         grabber.Near = target != null && target.gameObject.activeInHierarchy ? (Vector2)main.WorldToViewportPoint(target.position) : null;
@@ -541,6 +569,10 @@ internal sealed class DebugDrive : MonoBehaviour
                     stage = "grab" + kv[0];
                     PlayMakerFSM g = Array.Find(hm.transform.parent.Find("Grab Cutscene Control").GetComponents<PlayMakerFSM>(), f => f.FsmName == "Control");
                     Plugin.Log.LogInfo($"TEST: forcing the grab cutscene from [{g.ActiveStateName}]");
+                    if (DebugRecord.Wanted)
+                    {
+                        DebugRecord.Begin(Path.Combine(dir, "sound.wav"), 9f, () => g.ActiveStateName);
+                    }
                     g.SendEvent("HORNET CAUGHT");
                 }
                 if (wantPause && (pausedAt == 0f ? Sunrise.Seconds > 1.9f : Time.realtimeSinceStartup - pausedAt > 2.5f))

@@ -15,7 +15,7 @@ namespace InfectedPlasmidia;
 /// 外观（贴图、脓包、粒子和光、受击、溅血）、吼叫，以及三个感染机制：寄生气球、换阶段时发作、护罩不回血改成憋爆。
 /// 她的血量和存档不动；机制和吼叫都能在配置里单独关掉。
 /// </summary>
-[BepInPlugin(Id, "Infected Plasmidia", "0.5.0")]
+[BepInPlugin(Id, "Infected Plasmidia", "0.5.1")]
 public sealed class Plugin : BaseUnityPlugin
 {
     public const string Id = "local.silksong.infectedplasmidia";
@@ -70,7 +70,7 @@ public sealed class Plugin : BaseUnityPlugin
         {
             gameObject.AddComponent<DebugDrive>();
         }
-        Log.LogInfo($"Infected Plasmidia 0.5.0 loaded, enabled={On.Value}");
+        Log.LogInfo($"Infected Plasmidia 0.5.1 loaded, enabled={On.Value}");
     }
 
     private void Update()
